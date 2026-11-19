@@ -39,21 +39,25 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 		in.InputText = buildStructuredRetryInput(originalInput, contract.Name, attempt, lastErr)
 		content, err := c.extractTextWithFormat(ctx, in, true)
 		if err != nil {
-			c.logStructuredOutputAttemptFailure(in, contract, model, attempt, maxAttempts, "provider", content, err)
+			c.logStructuredOutputAttemptFailure(ctx, in, contract, model, attempt, maxAttempts, "provider", content, err)
 			// extractTextWithFormat already captured this attempt's usage event
 			// (including raw_response on error) at the transport layer.
 			if errors.Is(err, ErrLLMResponseTruncated) {
 				// Deterministic given the same input and max_tokens -- retrying
 				// without raising max_tokens would just truncate identically
 				// again, burning the retry budget for nothing. Alarm and stop.
-				c.ensureLogger().Error("(MID_26092202) ALARM: llm response truncated before completion; raise max_output_tokens for this model",
-					"model_name", model,
-					"call_reason", in.CallReason,
-					"call_loc", in.CallLoc,
-					"record_id", in.RecordID,
-					"run_id", in.RunID,
-					"max_output_tokens", c.MaxOutputTokens,
-					"raw_response", content)
+				logger := c.ensureLogger()
+				maxOutputTokens := c.MaxOutputTokens
+				ReportCallAlert(ctx, func() {
+					logger.Error("(MID_26092202) ALARM: llm response truncated before completion; raise max_output_tokens for this model",
+						"model_name", model,
+						"call_reason", in.CallReason,
+						"call_loc", in.CallLoc,
+						"record_id", in.RecordID,
+						"run_id", in.RunID,
+						"max_output_tokens", maxOutputTokens,
+						"raw_response", content)
+				})
 				return nil, &StructuredOutputError{
 					Kind: ErrStructuredOutputTruncated,
 					Err:  err,
@@ -74,7 +78,7 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 				Err:  err,
 				Raw:  content,
 			}
-			c.logStructuredOutputAttemptFailure(in, contract, model, attempt, maxAttempts, "parse", content, err)
+			c.logStructuredOutputAttemptFailure(ctx, in, contract, model, attempt, maxAttempts, "parse", content, err)
 			if attempt < maxAttempts {
 				continue
 			}
@@ -97,7 +101,7 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 		}
 		if err != nil {
 			lastErr = err
-			c.logStructuredOutputAttemptFailure(in, contract, model, attempt, maxAttempts, stage, content, err)
+			c.logStructuredOutputAttemptFailure(ctx, in, contract, model, attempt, maxAttempts, stage, content, err)
 			if attempt < maxAttempts {
 				continue
 			}
@@ -130,7 +134,7 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 // field, so logging only a wrapped error loses the values needed to diagnose a
 // schema failure. Never log client credentials, request headers, or arbitrary
 // caller metadata here.
-func (c *OpenAIJSONClient) logStructuredOutputAttemptFailure(in JSONExtractionInput, contract StructuredOutputContract, model string, attempt, maxAttempts int, stage, raw string, err error) {
+func (c *OpenAIJSONClient) logStructuredOutputAttemptFailure(ctx context.Context, in JSONExtractionInput, contract StructuredOutputContract, model string, attempt, maxAttempts int, stage, raw string, err error) {
 	fields := []any{
 		"record_id", in.RecordID,
 		"run_id", in.RunID,
@@ -153,7 +157,8 @@ func (c *OpenAIJSONClient) logStructuredOutputAttemptFailure(in JSONExtractionIn
 			fields = append(fields, key, value)
 		}
 	}
-	c.ensureLogger().Warn("structured output attempt failed", fields...)
+	logger := c.ensureLogger()
+	ReportCallAlert(ctx, func() { logger.Warn("structured output attempt failed", fields...) })
 }
 
 func buildStructuredRetryInput(originalInput, contractName string, attempt int, lastErr error) string {

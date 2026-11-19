@@ -235,6 +235,9 @@ func (c *OpenAIJSONClient) ExtractJSON(ctx context.Context, in JSONExtractionInp
 	}
 	result, err := c.ExtractStructuredJSON(ctx, in, legacyJSONObjectContract())
 	if err != nil {
+		if errors.Is(err, ErrStructuredOutputProvider) || errors.Is(err, ErrStructuredOutputTruncated) {
+			return nil, err
+		}
 		raw := ""
 		var structuredErr *StructuredOutputError
 		if errors.As(err, &structuredErr) {
