@@ -141,7 +141,7 @@ func (c *OpenAIJSONClient) ensureLogger() ApiTypes.JimoLogger {
 		return loggerutil.CreateDefaultLogger("MID_26061901")
 	}
 	if c.logger == nil {
-		c.logger = loggerutil.CreateDefaultLogger("MID_26061902")
+		c.logger = loggerutil.CreateDefaultLogger("MID-20260619-02")
 	}
 	return c.logger
 }

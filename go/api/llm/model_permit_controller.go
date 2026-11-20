@@ -133,7 +133,7 @@ func (c *defaultModelPermitController) Acquire(ctx context.Context, modelName st
 		start := time.Now()
 		select {
 		case permitCh <- struct{}{}:
-			modelPermitLogger.Info("(MID_26061902) llm inflight permit granted after wait",
+			modelPermitLogger.Info("llm inflight permit granted after wait (MID-20261120-01)",
 				"model_name", modelName,
 				"wait_ms", time.Since(start).Milliseconds())
 		case <-ctx.Done():
