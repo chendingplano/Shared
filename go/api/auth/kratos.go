@@ -348,18 +348,7 @@ func HandleEmailLoginKratosBase(
 	logger.Info("Created login flow", "flow_id", flowID)
 
 	// Step 2: Submit the login credentials to Kratos
-	updateLoginFlowBody := ory.UpdateLoginFlowBody{
-		UpdateLoginFlowWithPasswordMethod: &ory.UpdateLoginFlowWithPasswordMethod{
-			Method:     "password",
-			Identifier: req.Email,
-			Password:   req.Password,
-		},
-	}
-
-	successfulLogin, resp, err := kratosClient.client.FrontendAPI.UpdateLoginFlow(ctx).
-		Flow(flowID).
-		UpdateLoginFlowBody(updateLoginFlowBody).
-		Execute()
+	successfulLogin, resp, err := kratosClient.submitNativePassword(ctx, flowID, req.Email, req.Password)
 
 	if err != nil {
 		// Parse Kratos error response for better error messages
