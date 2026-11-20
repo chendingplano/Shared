@@ -142,7 +142,7 @@ type aliyunSendResult struct {
 }
 
 // sendAliyunSMS calls Aliyun Dysmsapi's SendSms RPC action directly (no SDK
-// dependency), mirroring the bzton reference's AliyunSmsUtils.java mechanics
+// dependency), mirroring the partner reference's AliyunSmsUtils.java mechanics
 // in Go, with credentials sourced only from environment variables.
 func sendAliyunSMS(logger ApiTypes.JimoLogger, phone string, code string) (aliyunSendResult, error) {
 	var sendResult aliyunSendResult

@@ -159,7 +159,7 @@ var (
 	// of logins per account.
 	accountLockoutRateLimiter *RateLimiter
 	// smsRateLimiter throttles SMS-code send requests per phone number, since
-	// each send costs money via Aliyun and the bzton reference implementation
+	// each send costs money via Aliyun and the partner's reference implementation
 	// this feature is modeled on has no server-side protection against a
 	// phone number being used to trigger repeated paid sends.
 	smsRateLimiter  *RateLimiter
