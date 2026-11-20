@@ -57,6 +57,10 @@ func RepairLLMJSON(raw string) (string, bool) {
 	return "", false
 }
 
+// malformedProperty matches an identifier followed by a colon, with or
+// without the original closing quote. Check it only outside strings.
+var malformedProperty = regexp.MustCompile(`^([ \t\r\n]*)([A-Za-z_][A-Za-z0-9_]*)("?[ \t\r\n]*:)`)
+
 func repairJSONStringSyntax(s string) (string, bool) {
 	if strings.TrimSpace(s) == "" {
 		return "", false
@@ -110,6 +114,17 @@ func repairJSONStringSyntax(s string) (string, bool) {
 			inString = true
 		}
 		b.WriteByte(c)
+		if c == '{' || c == ',' {
+			if property := malformedProperty.FindStringSubmatch(s[i+1:]); property != nil {
+				b.WriteString(property[1])
+				b.WriteByte('"')
+				b.WriteString(property[2])
+				b.WriteByte('"')
+				b.WriteString(strings.TrimPrefix(property[3], `"`))
+				i += len(property[0])
+				changed = true
+			}
+		}
 	}
 
 	if inString {

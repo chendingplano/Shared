@@ -31,3 +31,30 @@ func TestParseLLMJSONMap_UnrepairableEnvelopeIsNotSalvagedAsProduct(t *testing.T
 		t.Fatalf("expected a parse error for a truncated envelope, got map with keys %v", m)
 	}
 }
+
+func TestParseLLMJSONMap_RepairsProductPropertyQuotes(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		raw  string
+	}{
+		{"missing opening quote", `{"v":2,"p":[{"n":"Panel","p":[{"n":"voltage","v":12,"u":"V"}]},{"n":"Cover",o":"m"}]}`},
+		{"missing both quotes", `{"v":2,"p":[{"n":"Panel",o:"d"},{"n":"Cover",o:"m"}]}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			parsed, err := parseLLMJSONMap(test.raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if parsed["v"] != float64(2) {
+				t.Fatalf("envelope version = %v, want 2", parsed["v"])
+			}
+			products, ok := parsed["p"].([]any)
+			if !ok || len(products) != 2 {
+				t.Fatalf("products = %v, want two rows", parsed["p"])
+			}
+			if last, ok := products[1].(map[string]any); !ok || last["n"] != "Cover" || last["o"] != "m" {
+				t.Fatalf("last product = %v, want Cover with obligation m", products[1])
+			}
+		})
+	}
+}
