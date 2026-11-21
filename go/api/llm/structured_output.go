@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/chendingplano/shared/go/api/loggerutil"
 )
 
 // ExtractStructuredJSON returns validated JSON for the supplied machine-readable
@@ -39,6 +41,8 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 		in.InputText = buildStructuredRetryInput(originalInput, contract.Name, attempt, lastErr)
 		content, err := c.extractTextWithFormat(ctx, in, true)
 		if err != nil {
+			in.CallReason = "extract-structured-json"
+			in.CallLoc = "MID-20261119-01"
 			c.logStructuredOutputAttemptFailure(ctx, in, contract, model, attempt, maxAttempts, "provider", content, err)
 			// extractTextWithFormat already captured this attempt's usage event
 			// (including raw_response on error) at the transport layer.
@@ -78,6 +82,8 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 				Err:  err,
 				Raw:  content,
 			}
+			in.CallReason = "extract-structured-json"
+			in.CallLoc = "MID-20261119-02"
 			c.logStructuredOutputAttemptFailure(ctx, in, contract, model, attempt, maxAttempts, "parse", content, err)
 			if attempt < maxAttempts {
 				continue
@@ -101,6 +107,8 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 		}
 		if err != nil {
 			lastErr = err
+			in.CallReason = "extract-structured-json"
+			in.CallLoc = "MID-20261119-03"
 			c.logStructuredOutputAttemptFailure(ctx, in, contract, model, attempt, maxAttempts, stage, content, err)
 			if attempt < maxAttempts {
 				continue
@@ -158,10 +166,17 @@ func (c *OpenAIJSONClient) logStructuredOutputAttemptFailure(ctx context.Context
 		}
 	}
 	logger := c.ensureLogger()
+	if jimoLogger, ok := logger.(*loggerutil.JimoLoggerImpl); ok && in.CallLoc != "" {
+		logger = jimoLogger.WithLocation(in.CallLoc)
+	}
 	ReportCallAlert(ctx, func() { logger.Warn("structured output attempt failed", fields...) })
 }
 
-func buildStructuredRetryInput(originalInput, contractName string, attempt int, lastErr error) string {
+func buildStructuredRetryInput(
+	originalInput,
+	contractName string,
+	attempt int,
+	lastErr error) string {
 	if attempt <= 1 || lastErr == nil {
 		return originalInput
 	}

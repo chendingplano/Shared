@@ -98,6 +98,18 @@ func CreateDefaultLogger(loc string) ApiTypes.JimoLogger {
 	return createLogger(ContextTypeBackground, LogHandlerTypeDefault, 10000, loc)
 }
 
+// WithLocation returns a logger with the same request ID and output handler.
+// The returned logger does not own the original logger's cancellation or trace.
+func (l *JimoLoggerImpl) WithLocation(loc string) *JimoLoggerImpl {
+	return &JimoLoggerImpl{
+		ctx:        l.ctx,
+		logger:     l.logger,
+		reqID:      l.reqID,
+		call_depth: l.call_depth,
+		loc:        loc,
+	}
+}
+
 func CreateLoggerFromContext(ctx context.Context, loc string) ApiTypes.JimoLogger {
 	logger := createLogger(ContextTypeBackground, LogHandlerTypeDefault, 10000, loc)
 	impl, ok := logger.(*JimoLoggerImpl)

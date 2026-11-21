@@ -33,6 +33,11 @@ func TestExtractJSON_DefersResponseTimeoutAlertsForFallback(t *testing.T) {
 			loggerutil.SetAlertSink(func(record loggerutil.AlertRecord) {
 				if record.Message == "structured output attempt failed" {
 					alerts++
+					const wantLoc = "MID-20261119-01"
+					if record.Loc != wantLoc || record.Attrs["call_loc"] != wantLoc {
+						t.Errorf("provider alert location = %q, call_loc = %q, want %q for both",
+							record.Loc, record.Attrs["call_loc"], wantLoc)
+					}
 				}
 			})
 			t.Cleanup(func() { loggerutil.SetAlertSink(nil) })

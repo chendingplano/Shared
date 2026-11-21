@@ -8,7 +8,49 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/chendingplano/shared/go/api/loggerutil"
 )
+
+func TestExtractStructuredJSON_AlertUsesFailureLocation(t *testing.T) {
+	srv := newStructuredOutputTestServer(t, []string{`{"topics":`, `{"topics":[{"lines":["1-2"]}]}`})
+	defer srv.Close()
+
+	logger := loggerutil.CreateDefaultLogger("client-location")
+	client := &OpenAIJSONClient{BaseURL: srv.URL(), HTTPClient: srv.Client(), ModelName: "test-model", logger: logger}
+	var alerts []loggerutil.AlertRecord
+	loggerutil.SetAlertSink(func(record loggerutil.AlertRecord) {
+		if record.Message == "structured output attempt failed" || record.Message == "client warning" {
+			alerts = append(alerts, record)
+		}
+	})
+	t.Cleanup(func() { loggerutil.SetAlertSink(nil) })
+
+	contract := testTopicContract()
+	contract.MaxRetries = 1
+	ctx, finish := DeferCallAlerts(context.Background())
+	_, err := client.ExtractStructuredJSON(ctx, JSONExtractionInput{
+		PromptText: "prompt", InputText: "document", PromptName: "test",
+		CallReason: "test", CallLoc: "test-call-site", UserID: "test-user",
+	}, contract)
+	if err == nil {
+		t.Fatal("expected exhausted validation retries")
+	}
+	finish(false)
+	logger.Warn("client warning")
+	if len(alerts) != 3 {
+		t.Fatalf("got %d alerts, want two attempt alerts and one client warning", len(alerts))
+	}
+	for i, want := range []string{"MID-20261119-02", "MID-20261119-03"} {
+		if got := alerts[i]; got.Loc != want || got.Attrs["call_loc"] != want || got.ReqID != alerts[2].ReqID {
+			t.Errorf("attempt %d location = %q, call_loc = %q, request ID = %q; want %q for both locations and request ID %q",
+				i+1, got.Loc, got.Attrs["call_loc"], got.ReqID, want, alerts[2].ReqID)
+		}
+	}
+	if got := alerts[2].Loc; got != "client-location" {
+		t.Errorf("client warning location = %q, want client-location", got)
+	}
+}
 
 func TestExtractStructuredJSON_Success(t *testing.T) {
 	srv := newStructuredOutputTestServer(t, []string{
