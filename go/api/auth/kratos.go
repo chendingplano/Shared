@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -168,7 +169,7 @@ func (k *KratosClient) ValidateSession(c echo.Context) (*ory.Session, error) {
 		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
 			// The session_token is stale/invalid — clear it so it doesn't keep
 			// poisoning future requests.
-			k.logger.Warn("Stale session_token cookie, clearing it", "error", err)
+			k.logger.Info("Clearing stale session cookie (Shared#33)")
 			c.SetCookie(&http.Cookie{
 				Name:     "session_token",
 				Value:    "",
@@ -176,19 +177,12 @@ func (k *KratosClient) ValidateSession(c echo.Context) (*ory.Session, error) {
 				MaxAge:   -1,
 				HttpOnly: true,
 			})
-		}
-
-		if strings.HasPrefix(err.Error(), "401") {
-			k.logger.Warn("user not logged in", "error", err)
-		} else {
-			k.logger.Error("failed validating session", "error", err)
-		}
-		if resp != nil {
-			k.logger.Info("resp", "resp", resp)
-		}
-		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
 			return nil, echo.NewHTTPError(http.StatusUnauthorized,
 				fmt.Sprintf("No valid session found, error:%v (SHD_0207142600)", err))
+		}
+		k.logger.Error("failed validating session", "error", err)
+		if resp != nil {
+			k.logger.Info("resp", "resp", resp)
 		}
 		return nil, echo.NewHTTPError(http.StatusInternalServerError,
 			fmt.Sprintf("Failed to validate session, error:%v (SHD_0207142601)", err))
@@ -764,10 +758,17 @@ func HandleLogoutKratos(c echo.Context) error {
 		Cookie(cookies).
 		Execute()
 
+	var sessionError *echo.HTTPError
+	alreadyLoggedOut := errors.As(valErr, &sessionError) && sessionError.Code == http.StatusUnauthorized &&
+		resp != nil && resp.StatusCode == http.StatusUnauthorized
 	if err != nil {
-		logger.Warn("Failed to create logout flow", "error", err)
-		if resp != nil {
-			logger.Warn("Kratos response", "status", resp.StatusCode)
+		if alreadyLoggedOut {
+			logger.Info("Logout requested with no active session (Shared#33)")
+		} else {
+			logger.Warn("Failed to create logout flow", "error", err)
+			if resp != nil {
+				logger.Warn("Kratos response", "status", resp.StatusCode)
+			}
 		}
 		// Fall through to Admin API fallback
 	} else {
@@ -797,7 +798,7 @@ func HandleLogoutKratos(c echo.Context) error {
 		} else {
 			logger.Info("Logout success via Admin API fallback", "identity_id", identityID)
 		}
-	} else {
+	} else if !alreadyLoggedOut {
 		logger.Warn("Cannot revoke server sessions: no identity ID available (SHD_0217_NOID)")
 	}
 
