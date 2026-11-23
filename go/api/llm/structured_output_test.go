@@ -346,28 +346,74 @@ func testTopicContract() StructuredOutputContract {
 	}
 }
 
-func TestExtractStructuredJSON_ExhaustedCaptureIncludesFinalAttemptBodies(t *testing.T) {
-	srv := newStructuredOutputTestServer(t, []string{`{"topics":`, `{"topics":[{"lines":["1-2"]}]}`})
-	defer srv.Close()
-	sink := &testUsageCaptureSink{}
-	withDefaultUsageCaptureSink(sink, func() {
-		client := &OpenAIJSONClient{BaseURL: srv.URL(), HTTPClient: srv.Client(), ModelName: "test-model"}
-		contract := testTopicContract()
-		contract.MaxRetries = 1
-		_, err := client.ExtractStructuredJSON(context.Background(), JSONExtractionInput{PromptText: "prompt", InputText: "document", UserID: "test-user"}, contract)
-		if err == nil {
-			t.Fatal("expected validation failure")
-		}
-	})
-	records := sink.Records()
-	if len(records) != 3 {
-		t.Fatalf("got %d records, want two requests and failure", len(records))
-	}
-	last, failure := records[1], records[2]
-	if len(failure.InputBody) == 0 || string(failure.InputBody) != string(last.InputBody) || len(failure.OutputBody) == 0 || string(failure.OutputBody) != string(last.OutputBody) {
-		t.Fatal("failure record must include the final request and response bodies")
-	}
-	if failure.InputTokens != 0 || failure.OutputTokens != 0 {
-		t.Fatal("failure record must not double-count tokens")
+func TestExtractStructuredJSON_CapturesOneEventPerRequest(t *testing.T) {
+	valid := `{"topics":[{"topic_desc":"checks","lines":["1-2"]}]}`
+	for _, tc := range []struct {
+		name        string
+		responses   []string
+		check       func(map[string]any) error
+		wantFailure []bool
+	}{
+		{"success", []string{valid}, nil, []bool{false}},
+		{"parse failure", []string{`{"topics":`}, nil, []bool{true}},
+		{"schema failure", []string{`{"topics":[{"lines":["1-2"]}]}`}, nil, []bool{true}},
+		{"check failure", []string{valid}, func(map[string]any) error { return fmt.Errorf("line is absent") }, []bool{true}},
+		{"retry recovers", []string{`{"topics":`, valid}, nil, []bool{true, false}},
+		{"retry exhausted", []string{`{"topics":`, `{"topics":[{"lines":["1-2"]}]}`}, nil, []bool{true, true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				i := requests
+				requests++
+				if i >= len(tc.responses) {
+					t.Errorf("unexpected request %d", i)
+					w.WriteHeader(500)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"id":"request-%d","choices":[{"message":{"content":%q}}],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_cache_hit_tokens":60,"prompt_cache_miss_tokens":40}}`, i, tc.responses[i])
+			}))
+			defer srv.Close()
+			sink := &testUsageCaptureSink{}
+			withDefaultUsageCaptureSink(sink, func() {
+				client := &OpenAIJSONClient{BaseURL: srv.URL, HTTPClient: srv.Client(), ModelName: "test-model"}
+				contract := testTopicContract()
+				contract.MaxRetries = len(tc.responses) - 1
+				contract.CheckParsed = tc.check
+				_, err := client.ExtractStructuredJSON(context.Background(), JSONExtractionInput{
+					PromptText: "prompt", InputText: "document", UserID: "test-user", PromptName: "test-prompt",
+					CallReason: "test-structured", CallLoc: "test-caller",
+				}, contract)
+				if (err != nil) != tc.wantFailure[len(tc.wantFailure)-1] {
+					t.Fatalf("unexpected result error: %v", err)
+				}
+				usage := client.LastJSONUsage()
+				if usage == nil || usage.EventID != fmt.Sprintf("test-event-%d", len(tc.responses)) || usage.InputTokens != 100 || usage.OutputTokens != 20 {
+					t.Fatalf("last usage must identify the final request event: %+v", usage)
+				}
+			})
+			records := sink.Records()
+			if requests != len(tc.responses) || len(records) != requests {
+				t.Fatalf("got %d usage events for %d requests; want %d requests and one event each", len(records), requests, len(tc.responses))
+			}
+			for i, record := range records {
+				if (record.ErrorMessage != "") != tc.wantFailure[i] {
+					t.Errorf("event %d error = %q", i, record.ErrorMessage)
+				}
+				if record.ProviderRequestID != fmt.Sprintf("request-%d", i) || record.InputTokens != 100 || record.OutputTokens != 20 || record.TotalTokens != 120 || record.PromptCacheHitTokens != 60 || record.PromptCacheMissTokens != 40 {
+					t.Errorf("event %d lost provider usage: %+v", i, record)
+				}
+				if len(record.InputBody) == 0 || len(record.OutputBody) == 0 || !strings.Contains(string(record.OutputBody), fmt.Sprintf("request-%d", i)) {
+					t.Errorf("event %d lacks its request/response bodies", i)
+				}
+				if tc.wantFailure[i] && record.RawResponse != tc.responses[i] {
+					t.Errorf("event %d lost rejected raw response", i)
+				}
+				if record.CallReason != "test-structured" || record.CallLoc != "test-caller" {
+					t.Errorf("event %d lost caller attribution", i)
+				}
+			}
+		})
 	}
 }

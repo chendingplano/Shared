@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/chendingplano/shared/go/api/loggerutil"
 )
@@ -27,7 +26,6 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 		maxAttempts = 1
 	}
 
-	startedAt := time.Now().UTC()
 	model := strings.TrimSpace(in.ModelName)
 	if model == "" {
 		model = strings.TrimSpace(c.ModelName)
@@ -36,11 +34,48 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 	originalInput := in.InputText
 	var lastErr error
 	var lastRaw string
-	var bodies [2][]byte
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		in.InputText = buildStructuredRetryInput(originalInput, contract.Name, attempt, lastErr)
-		content, err := c.extractTextWithFormat(ctx, in, true, &bodies)
+		stage := "provider"
+		var parsed map[string]any
+		content, err := c.extractTextWithFormat(ctx, in, true, func(content string) error {
+			stage = "parse"
+			var err error
+			parsed, err = parseLLMJSONMap(content)
+			if err != nil {
+				err = &StructuredOutputError{Kind: ErrStructuredOutputParse, Err: err, Raw: content}
+			} else {
+				stage = "schema_validation"
+				err = validateStructuredJSON(contract, parsed)
+				if err == nil && contract.CheckParsed != nil {
+					if checkErr := contract.CheckParsed(parsed); checkErr != nil {
+						stage = "check"
+						err = &StructuredOutputError{Kind: ErrStructuredOutputCheckFailed, Err: checkErr, Raw: content}
+					}
+				}
+			}
+			if err != nil {
+				lastErr, lastRaw = err, content
+				if attempt == maxAttempts {
+					return &StructuredOutputError{Kind: ErrStructuredOutputRetriesExhausted, Err: err, Raw: content}
+				}
+			}
+			return err
+		})
+		if err != nil && stage != "provider" {
+			failureIn := in
+			failureIn.CallReason = "extract-structured-json"
+			failureIn.CallLoc = "MID-20261119-03"
+			if stage == "parse" {
+				failureIn.CallLoc = "MID-20261119-02"
+			}
+			c.logStructuredOutputAttemptFailure(ctx, failureIn, contract, model, attempt, maxAttempts, stage, content, lastErr)
+			if attempt < maxAttempts {
+				continue
+			}
+			return nil, err
+		}
 		if err != nil {
 			in.CallReason = "extract-structured-json"
 			in.CallLoc = "MID-20261119-01"
@@ -74,55 +109,6 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 				Err:  err,
 			}
 		}
-		lastRaw = content
-
-		parsed, err := parseLLMJSONMap(content)
-		if err != nil {
-			lastErr = &StructuredOutputError{
-				Kind: ErrStructuredOutputParse,
-				Err:  err,
-				Raw:  content,
-			}
-			in.CallReason = "extract-structured-json"
-			in.CallLoc = "MID-20261119-02"
-			c.logStructuredOutputAttemptFailure(ctx, in, contract, model, attempt, maxAttempts, "parse", content, err)
-			if attempt < maxAttempts {
-				continue
-			}
-			exhaustedErr := &StructuredOutputError{
-				Kind: ErrStructuredOutputRetriesExhausted,
-				Err:  lastErr,
-				Raw:  lastRaw,
-			}
-			c.captureUsage(ctx, in, model, startedAt, bodies[0], bodies[1], "", lastRaw, 0, 0, 0, 0, exhaustedErr)
-			return nil, exhaustedErr
-		}
-
-		stage := "schema_validation"
-		err = validateStructuredJSON(contract, parsed)
-		if err == nil && contract.CheckParsed != nil {
-			if checkErr := contract.CheckParsed(parsed); checkErr != nil {
-				stage = "check"
-				err = &StructuredOutputError{Kind: ErrStructuredOutputCheckFailed, Err: checkErr, Raw: content}
-			}
-		}
-		if err != nil {
-			lastErr = err
-			in.CallReason = "extract-structured-json"
-			in.CallLoc = "MID-20261119-03"
-			c.logStructuredOutputAttemptFailure(ctx, in, contract, model, attempt, maxAttempts, stage, content, err)
-			if attempt < maxAttempts {
-				continue
-			}
-			exhaustedErr := &StructuredOutputError{
-				Kind: ErrStructuredOutputRetriesExhausted,
-				Err:  lastErr,
-				Raw:  lastRaw,
-			}
-			c.captureUsage(ctx, in, model, startedAt, bodies[0], bodies[1], "", lastRaw, 0, 0, 0, 0, exhaustedErr)
-			return nil, exhaustedErr
-		}
-
 		return &StructuredOutputResult{
 			Parsed: parsed,
 			Raw:    content,
@@ -134,7 +120,6 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 		Err:  lastErr,
 		Raw:  lastRaw,
 	}
-	c.captureUsage(ctx, in, model, startedAt, bodies[0], bodies[1], "", lastRaw, 0, 0, 0, 0, exhaustedErr)
 	return nil, exhaustedErr
 }
 
