@@ -345,3 +345,29 @@ func testTopicContract() StructuredOutputContract {
 		}`),
 	}
 }
+
+func TestExtractStructuredJSON_ExhaustedCaptureIncludesFinalAttemptBodies(t *testing.T) {
+	srv := newStructuredOutputTestServer(t, []string{`{"topics":`, `{"topics":[{"lines":["1-2"]}]}`})
+	defer srv.Close()
+	sink := &testUsageCaptureSink{}
+	withDefaultUsageCaptureSink(sink, func() {
+		client := &OpenAIJSONClient{BaseURL: srv.URL(), HTTPClient: srv.Client(), ModelName: "test-model"}
+		contract := testTopicContract()
+		contract.MaxRetries = 1
+		_, err := client.ExtractStructuredJSON(context.Background(), JSONExtractionInput{PromptText: "prompt", InputText: "document", UserID: "test-user"}, contract)
+		if err == nil {
+			t.Fatal("expected validation failure")
+		}
+	})
+	records := sink.Records()
+	if len(records) != 3 {
+		t.Fatalf("got %d records, want two requests and failure", len(records))
+	}
+	last, failure := records[1], records[2]
+	if len(failure.InputBody) == 0 || string(failure.InputBody) != string(last.InputBody) || len(failure.OutputBody) == 0 || string(failure.OutputBody) != string(last.OutputBody) {
+		t.Fatal("failure record must include the final request and response bodies")
+	}
+	if failure.InputTokens != 0 || failure.OutputTokens != 0 {
+		t.Fatal("failure record must not double-count tokens")
+	}
+}

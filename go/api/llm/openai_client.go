@@ -252,10 +252,10 @@ func (c *OpenAIJSONClient) ExtractText(ctx context.Context, in JSONExtractionInp
 	if c == nil {
 		return "", errors.New("(MID_26061904) openai json client is nil")
 	}
-	return c.extractTextWithFormat(ctx, in, false)
+	return c.extractTextWithFormat(ctx, in, false, nil)
 }
 
-func (c *OpenAIJSONClient) extractTextWithFormat(ctx context.Context, in JSONExtractionInput, jsonResponse bool) (string, error) {
+func (c *OpenAIJSONClient) extractTextWithFormat(ctx context.Context, in JSONExtractionInput, jsonResponse bool, bodies *[2][]byte) (string, error) {
 	if c == nil {
 		return "", errors.New("(MID_26061907) openai json client is nil")
 	}
@@ -320,6 +320,10 @@ func (c *OpenAIJSONClient) extractTextWithFormat(ctx context.Context, in JSONExt
 		return "", fmt.Errorf("(MID_26050175) failed resolveScopedString, error:%w", err)
 	}
 
+	if bodies != nil {
+		bodies[0] = bs
+	}
+
 	endpoint := buildChatCompletionsEndpoint(c.BaseURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bs))
 	if err != nil {
@@ -342,6 +346,9 @@ func (c *OpenAIJSONClient) extractTextWithFormat(ctx context.Context, in JSONExt
 	defer resp.Body.Close()
 
 	respBody, readErr := io.ReadAll(resp.Body)
+	if bodies != nil {
+		bodies[1] = respBody
+	}
 	if readErr != nil {
 		// Keep any bytes received before the read failed in the usage archive (Shared#28).
 		c.captureUsage(ctx, in, model, startedAt, bs, respBody, "", "", 0, 0, 0, 0, readErr)

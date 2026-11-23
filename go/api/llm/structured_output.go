@@ -36,10 +36,11 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 	originalInput := in.InputText
 	var lastErr error
 	var lastRaw string
+	var bodies [2][]byte
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		in.InputText = buildStructuredRetryInput(originalInput, contract.Name, attempt, lastErr)
-		content, err := c.extractTextWithFormat(ctx, in, true)
+		content, err := c.extractTextWithFormat(ctx, in, true, &bodies)
 		if err != nil {
 			in.CallReason = "extract-structured-json"
 			in.CallLoc = "MID-20261119-01"
@@ -93,7 +94,7 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 				Err:  lastErr,
 				Raw:  lastRaw,
 			}
-			c.captureUsage(ctx, in, model, startedAt, nil, nil, "", lastRaw, 0, 0, 0, 0, exhaustedErr)
+			c.captureUsage(ctx, in, model, startedAt, bodies[0], bodies[1], "", lastRaw, 0, 0, 0, 0, exhaustedErr)
 			return nil, exhaustedErr
 		}
 
@@ -118,7 +119,7 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 				Err:  lastErr,
 				Raw:  lastRaw,
 			}
-			c.captureUsage(ctx, in, model, startedAt, nil, nil, "", lastRaw, 0, 0, 0, 0, exhaustedErr)
+			c.captureUsage(ctx, in, model, startedAt, bodies[0], bodies[1], "", lastRaw, 0, 0, 0, 0, exhaustedErr)
 			return nil, exhaustedErr
 		}
 
@@ -133,7 +134,7 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 		Err:  lastErr,
 		Raw:  lastRaw,
 	}
-	c.captureUsage(ctx, in, model, startedAt, nil, nil, "", lastRaw, 0, 0, 0, 0, exhaustedErr)
+	c.captureUsage(ctx, in, model, startedAt, bodies[0], bodies[1], "", lastRaw, 0, 0, 0, 0, exhaustedErr)
 	return nil, exhaustedErr
 }
 
