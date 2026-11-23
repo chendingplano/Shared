@@ -196,8 +196,10 @@ func (c StructuredOutputContract) Validate() error {
 // StructuredOutputResult is the parsed result plus raw model content used to
 // produce it.
 type StructuredOutputResult struct {
-	Parsed map[string]any
-	Raw    string
+	// EventID identifies this accepted request in the usage log.
+	EventID string
+	Parsed  map[string]any
+	Raw     string
 }
 
 func legacyJSONObjectContract() StructuredOutputContract {

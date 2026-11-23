@@ -32,9 +32,11 @@ var ErrLLMResponseTruncated = errors.New("llm response truncated (finish_reason=
 // StructuredOutputError classifies failures encountered while producing or
 // validating structured LLM JSON responses.
 type StructuredOutputError struct {
-	Kind error
-	Err  error
-	Raw  string
+	// EventID identifies this failed request in the usage log; empty if capture failed.
+	EventID string
+	Kind    error
+	Err     error
+	Raw     string
 }
 
 func (e *StructuredOutputError) Error() string {

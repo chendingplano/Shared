@@ -252,12 +252,13 @@ func (c *OpenAIJSONClient) ExtractText(ctx context.Context, in JSONExtractionInp
 	if c == nil {
 		return "", errors.New("(MID_26061904) openai json client is nil")
 	}
-	return c.extractTextWithFormat(ctx, in, false, nil)
+	content, _, err := c.extractTextWithFormat(ctx, in, false, nil)
+	return content, err
 }
 
-func (c *OpenAIJSONClient) extractTextWithFormat(ctx context.Context, in JSONExtractionInput, jsonResponse bool, check func(string) error) (string, error) {
+func (c *OpenAIJSONClient) extractTextWithFormat(ctx context.Context, in JSONExtractionInput, jsonResponse bool, check func(string) error) (string, string, error) {
 	if c == nil {
-		return "", errors.New("(MID_26061907) openai json client is nil")
+		return "", "", errors.New("(MID_26061907) openai json client is nil")
 	}
 	startedAt := time.Now().UTC()
 	model := strings.TrimSpace(in.ModelName)
@@ -265,12 +266,12 @@ func (c *OpenAIJSONClient) extractTextWithFormat(ctx context.Context, in JSONExt
 		model = strings.TrimSpace(c.ModelName)
 	}
 	if model == "" {
-		return "", errors.New("(MID_26050164) model name is empty")
+		return "", "", errors.New("(MID_26050164) model name is empty")
 	}
 
 	prompt := strings.TrimSpace(in.PromptText)
 	if prompt == "" {
-		return "", errors.New("(MID_26050156) prompt text is empty")
+		return "", "", errors.New("(MID_26050156) prompt text is empty")
 	}
 	c.ensureLogger()
 	// c.ensureLogger().Info("llm-call",
@@ -284,7 +285,7 @@ func (c *OpenAIJSONClient) extractTextWithFormat(ctx context.Context, in JSONExt
 		return nil
 	})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer permit.Release()
 
@@ -316,15 +317,15 @@ func (c *OpenAIJSONClient) extractTextWithFormat(ctx context.Context, in JSONExt
 
 	bs, err := json.Marshal(body)
 	if err != nil {
-		c.captureUsage(ctx, in, model, startedAt, nil, nil, "", "", 0, 0, 0, 0, err)
-		return "", fmt.Errorf("(MID_26050175) failed resolveScopedString, error:%w", err)
+		eventID := c.captureUsage(ctx, in, model, startedAt, nil, nil, "", "", 0, 0, 0, 0, err)
+		return "", eventID, fmt.Errorf("(MID_26050175) failed resolveScopedString, error:%w", err)
 	}
 
 	endpoint := buildChatCompletionsEndpoint(c.BaseURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bs))
 	if err != nil {
-		c.captureUsage(ctx, in, model, startedAt, bs, nil, "", "", 0, 0, 0, 0, err)
-		return "", fmt.Errorf("(MID_26050176) failed resolveScopedString, error:%w", err)
+		eventID := c.captureUsage(ctx, in, model, startedAt, bs, nil, "", "", 0, 0, 0, 0, err)
+		return "", eventID, fmt.Errorf("(MID_26050176) failed resolveScopedString, error:%w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	req.Header.Set("Content-Type", "application/json")
@@ -336,23 +337,23 @@ func (c *OpenAIJSONClient) extractTextWithFormat(ctx context.Context, in JSONExt
 	httpClient := c.httpClient()
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		c.captureUsage(ctx, in, model, startedAt, bs, nil, "", "", 0, 0, 0, 0, err)
-		return "", fmt.Errorf("(MID_26050154) openai request failed: %w", err)
+		eventID := c.captureUsage(ctx, in, model, startedAt, bs, nil, "", "", 0, 0, 0, 0, err)
+		return "", eventID, fmt.Errorf("(MID_26050154) openai request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respBody, readErr := io.ReadAll(resp.Body)
 	if readErr != nil {
 		// Keep any bytes received before the read failed in the usage archive (Shared#28).
-		c.captureUsage(ctx, in, model, startedAt, bs, respBody, "", "", 0, 0, 0, 0, readErr)
+		eventID := c.captureUsage(ctx, in, model, startedAt, bs, respBody, "", "", 0, 0, 0, 0, readErr)
 		if ctx.Err() != nil {
-			return "", fmt.Errorf("(MID_26053001) caller_context_cancelled: %w", readErr)
+			return "", eventID, fmt.Errorf("(MID_26053001) caller_context_cancelled: %w", readErr)
 		}
 		var netErr net.Error
 		if errors.As(readErr, &netErr) && netErr.Timeout() {
-			return "", fmt.Errorf("(MID_26053002) http_client_timeout (%v): %w", httpClient.Timeout, readErr)
+			return "", eventID, fmt.Errorf("(MID_26053002) http_client_timeout (%v): %w", httpClient.Timeout, readErr)
 		}
-		return "", fmt.Errorf("(MID_26053057) network_error: %w", readErr)
+		return "", eventID, fmt.Errorf("(MID_26053057) network_error: %w", readErr)
 	}
 
 	/*
@@ -365,15 +366,15 @@ func (c *OpenAIJSONClient) extractTextWithFormat(ctx context.Context, in JSONExt
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		providerRequestID, inputTokens, outputTokens, cacheHitTokens, cacheMissTokens := parseOpenAIUsageMetadata(respBody)
 		statusErr := fmt.Errorf("(MID_26050141) openai request failed with status %d, model=%s: %s", resp.StatusCode, model, strings.TrimSpace(string(respBody)))
-		c.captureUsage(ctx, in, model, startedAt, bs, respBody, providerRequestID, "", inputTokens, outputTokens, cacheHitTokens, cacheMissTokens, statusErr)
-		return "", statusErr
+		eventID := c.captureUsage(ctx, in, model, startedAt, bs, respBody, providerRequestID, "", inputTokens, outputTokens, cacheHitTokens, cacheMissTokens, statusErr)
+		return "", eventID, statusErr
 	}
 
 	content, err := parseOpenAIContent(respBody)
 	if err != nil {
 		providerRequestID, inputTokens, outputTokens, cacheHitTokens, cacheMissTokens := parseOpenAIUsageMetadata(respBody)
-		c.captureUsage(ctx, in, model, startedAt, bs, respBody, providerRequestID, "", inputTokens, outputTokens, cacheHitTokens, cacheMissTokens, err)
-		return "", fmt.Errorf("(MID_26050177) failed resolveScopedString, error:%w", err)
+		eventID := c.captureUsage(ctx, in, model, startedAt, bs, respBody, providerRequestID, "", inputTokens, outputTokens, cacheHitTokens, cacheMissTokens, err)
+		return "", eventID, fmt.Errorf("(MID_26050177) failed resolveScopedString, error:%w", err)
 	}
 	providerRequestID, inputTokens, outputTokens, cacheHitTokens, cacheMissTokens := parseOpenAIUsageMetadata(respBody)
 
@@ -385,8 +386,8 @@ func (c *OpenAIJSONClient) extractTextWithFormat(ctx context.Context, in JSONExt
 	// schema-validation failure, hiding the real cause (see MID_26092201).
 	if finishReason := parseOpenAIFinishReason(respBody); finishReason == "length" {
 		truncErr := fmt.Errorf("(MID_26092201) llm response truncated (finish_reason=length, max_tokens=%d): %w", c.MaxOutputTokens, ErrLLMResponseTruncated)
-		c.captureUsage(ctx, in, model, startedAt, bs, respBody, providerRequestID, content, inputTokens, outputTokens, cacheHitTokens, cacheMissTokens, truncErr)
-		return content, truncErr
+		eventID := c.captureUsage(ctx, in, model, startedAt, bs, respBody, providerRequestID, content, inputTokens, outputTokens, cacheHitTokens, cacheMissTokens, truncErr)
+		return content, eventID, truncErr
 	}
 
 	// Structured callers validate before capture so each provider request has one
@@ -396,7 +397,7 @@ func (c *OpenAIJSONClient) extractTextWithFormat(ctx context.Context, in JSONExt
 	}
 	eventID := c.captureUsage(ctx, in, model, startedAt, bs, respBody, providerRequestID, content, inputTokens, outputTokens, cacheHitTokens, cacheMissTokens, err)
 	c.setLastJSONUsage(inputTokens, outputTokens, cacheHitTokens, cacheMissTokens, eventID)
-	return content, err
+	return content, eventID, err
 }
 
 // parseOpenAIFinishReason returns the first choice's finish_reason (e.g.
@@ -431,6 +432,15 @@ func (c *OpenAIJSONClient) captureUsage(
 		// already archived via OutputBody, and duplicating it here would
 		// bloat every successful row for no benefit.
 		rawResponse = outputContent
+	}
+	// A note-only message marks a successful correction. Failed corrections keep
+	// the actual error first, followed by the same link to the preceding call.
+	if id, ok := in.Metadata["correcting_call_id"].(string); ok && strings.TrimSpace(id) != "" {
+		note := "correcting call: " + strings.TrimSpace(id)
+		if errorMessage != "" {
+			errorMessage += "\n"
+		}
+		errorMessage += note
 	}
 	metadata := maps.Clone(in.Metadata)
 	if metadata == nil {

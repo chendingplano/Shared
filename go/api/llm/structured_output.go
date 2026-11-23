@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/chendingplano/shared/go/api/loggerutil"
@@ -39,7 +40,7 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 		in.InputText = buildStructuredRetryInput(originalInput, contract.Name, attempt, lastErr)
 		stage := "provider"
 		var parsed map[string]any
-		content, err := c.extractTextWithFormat(ctx, in, true, func(content string) error {
+		content, eventID, err := c.extractTextWithFormat(ctx, in, true, func(content string) error {
 			stage = "parse"
 			var err error
 			parsed, err = parseLLMJSONMap(content)
@@ -64,6 +65,10 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 			return err
 		})
 		if err != nil && stage != "provider" {
+			var failure *StructuredOutputError
+			if errors.As(err, &failure) {
+				failure.EventID = eventID
+			}
 			failureIn := in
 			failureIn.CallReason = "extract-structured-json"
 			failureIn.CallLoc = "MID-20261119-03"
@@ -72,6 +77,11 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 			}
 			c.logStructuredOutputAttemptFailure(ctx, failureIn, contract, model, attempt, maxAttempts, stage, content, lastErr)
 			if attempt < maxAttempts {
+				in.Metadata = maps.Clone(in.Metadata)
+				if in.Metadata == nil {
+					in.Metadata = map[string]any{}
+				}
+				in.Metadata["correcting_call_id"] = eventID
 				continue
 			}
 			return nil, err
@@ -99,19 +109,22 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 						"raw_response", content)
 				})
 				return nil, &StructuredOutputError{
-					Kind: ErrStructuredOutputTruncated,
-					Err:  err,
-					Raw:  content,
+					EventID: eventID,
+					Kind:    ErrStructuredOutputTruncated,
+					Err:     err,
+					Raw:     content,
 				}
 			}
 			return nil, &StructuredOutputError{
-				Kind: ErrStructuredOutputProvider,
-				Err:  err,
+				EventID: eventID,
+				Kind:    ErrStructuredOutputProvider,
+				Err:     err,
 			}
 		}
 		return &StructuredOutputResult{
-			Parsed: parsed,
-			Raw:    content,
+			EventID: eventID,
+			Parsed:  parsed,
+			Raw:     content,
 		}, nil
 	}
 

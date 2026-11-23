@@ -3,10 +3,12 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/chendingplano/shared/go/api/loggerutil"
@@ -398,7 +400,7 @@ func TestExtractStructuredJSON_CapturesOneEventPerRequest(t *testing.T) {
 				t.Fatalf("got %d usage events for %d requests; want %d requests and one event each", len(records), requests, len(tc.responses))
 			}
 			for i, record := range records {
-				if (record.ErrorMessage != "") != tc.wantFailure[i] {
+				if (record.ErrorMessage != "" && !strings.HasPrefix(record.ErrorMessage, "correcting call: ")) != tc.wantFailure[i] {
 					t.Errorf("event %d error = %q", i, record.ErrorMessage)
 				}
 				if record.ProviderRequestID != fmt.Sprintf("request-%d", i) || record.InputTokens != 100 || record.OutputTokens != 20 || record.TotalTokens != 120 || record.PromptCacheHitTokens != 60 || record.PromptCacheMissTokens != 40 {
@@ -410,9 +412,148 @@ func TestExtractStructuredJSON_CapturesOneEventPerRequest(t *testing.T) {
 				if tc.wantFailure[i] && record.RawResponse != tc.responses[i] {
 					t.Errorf("event %d lost rejected raw response", i)
 				}
+				if i > 0 {
+					note := fmt.Sprintf("correcting call: test-event-%d", i)
+					if !strings.HasSuffix(record.ErrorMessage, note) || record.Metadata["correcting_call_id"] != fmt.Sprintf("test-event-%d", i) {
+						t.Errorf("event %d lost its retry link: %q", i, record.ErrorMessage)
+					}
+				}
 				if record.CallReason != "test-structured" || record.CallLoc != "test-caller" {
 					t.Errorf("event %d lost caller attribution", i)
 				}
+			}
+		})
+	}
+}
+
+func TestExtractStructuredJSON_CorrectionNotePreservesOutcome(t *testing.T) {
+	for _, valid := range []bool{true, false} {
+		t.Run(fmt.Sprint(valid), func(t *testing.T) {
+			answer := `{"topics":[]}`
+			if !valid {
+				answer = `{"topics":`
+			}
+			srv := newStructuredOutputTestServer(t, []string{answer})
+			defer srv.Close()
+			sink := &testUsageCaptureSink{}
+			withDefaultUsageCaptureSink(sink, func() {
+				client := &OpenAIJSONClient{BaseURL: srv.URL(), HTTPClient: srv.Client(), ModelName: "test-model"}
+				_, err := client.ExtractStructuredJSON(context.Background(), JSONExtractionInput{
+					PromptText: "prompt", InputText: "block", UserID: "test-user",
+					Metadata: map[string]any{"correcting_call_id": "llm-first"},
+				}, testTopicContract())
+				if (err == nil) != valid {
+					t.Fatalf("unexpected outcome: %v", err)
+				}
+			})
+			records := sink.Records()
+			if len(records) != 1 {
+				t.Fatalf("got %d events", len(records))
+			}
+			r := records[0]
+			note := "correcting call: llm-first"
+			if valid {
+				if r.ErrorMessage != note || r.RawResponse != "" {
+					t.Fatalf("successful correction = %+v", r)
+				}
+			} else {
+				if !strings.HasSuffix(r.ErrorMessage, "\n"+note) || !strings.Contains(r.ErrorMessage, "structured output retries exhausted") || r.RawResponse != answer {
+					t.Fatalf("failed correction lost error or note: %+v", r)
+				}
+			}
+		})
+	}
+}
+
+func TestExtractStructuredJSON_EventIDsArePerInvocation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		label := body.Messages[len(body.Messages)-1].Content
+		answer := `{"topics":[]}`
+		if strings.HasPrefix(label, "fail") {
+			answer = `{"topics":`
+		}
+		fmt.Fprintf(w, `{"id":%q,"choices":[{"message":{"content":%q}}]}`, label, answer)
+	}))
+	defer srv.Close()
+	sink := &testUsageCaptureSink{}
+	withDefaultUsageCaptureSink(sink, func() {
+		client := &OpenAIJSONClient{BaseURL: srv.URL, HTTPClient: srv.Client(), ModelName: "test-model"}
+		// Initialize the test client's lazy logger before sharing it, as the
+		// production client constructor does.
+		client.ensureLogger()
+		const n = 12
+		ids := make([]string, n)
+		var wg sync.WaitGroup
+		for i := range n {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				label := fmt.Sprintf("ok-%d", i)
+				if i%2 == 0 {
+					label = fmt.Sprintf("fail-%d", i)
+				}
+				res, err := client.ExtractStructuredJSON(context.Background(), JSONExtractionInput{PromptText: "prompt", InputText: label, UserID: "test-user", RecordID: int64(i + 1)}, testTopicContract())
+				if i%2 == 0 {
+					var failure *StructuredOutputError
+					if !errors.As(err, &failure) {
+						t.Errorf("expected structured failure, got %v", err)
+						return
+					}
+					ids[i] = failure.EventID
+				} else {
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					ids[i] = res.EventID
+				}
+			}(i)
+		}
+		wg.Wait()
+		records := sink.Records()
+		if len(records) != n {
+			t.Fatalf("got %d events", len(records))
+		}
+		for i, record := range records {
+			if got := ids[record.RecordID-1]; got != fmt.Sprintf("test-event-%d", i+1) {
+				t.Errorf("record %d returned event %q for another invocation", record.RecordID, got)
+			}
+		}
+	})
+}
+
+func TestExtractStructuredJSON_ProviderFailureReturnsItsEventID(t *testing.T) {
+	for _, truncated := range []bool{false, true} {
+		t.Run(fmt.Sprint(truncated), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if truncated {
+					fmt.Fprint(w, `{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}`)
+				} else {
+					w.WriteHeader(503)
+					fmt.Fprint(w, `{"error":"unavailable"}`)
+				}
+			}))
+			defer srv.Close()
+			sink := &testUsageCaptureSink{}
+			withDefaultUsageCaptureSink(sink, func() {
+				client := &OpenAIJSONClient{BaseURL: srv.URL, HTTPClient: srv.Client(), ModelName: "test-model"}
+				_, err := client.ExtractStructuredJSON(context.Background(), JSONExtractionInput{PromptText: "prompt", InputText: "block", UserID: "test-user", Metadata: map[string]any{"correcting_call_id": "llm-first"}}, testTopicContract())
+				var failure *StructuredOutputError
+				if !errors.As(err, &failure) || failure.EventID != "test-event-1" {
+					t.Fatalf("missing failed invocation event ID: %+v", err)
+				}
+			})
+			records := sink.Records()
+			if len(records) != 1 || !strings.HasSuffix(records[0].ErrorMessage, "\ncorrecting call: llm-first") {
+				t.Fatal("provider failure lost retry note or created extra event")
 			}
 		})
 	}
