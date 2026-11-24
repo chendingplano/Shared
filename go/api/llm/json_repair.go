@@ -96,6 +96,16 @@ func repairJSONStringSyntax(s string) (string, bool) {
 				escaped = true
 				continue
 			case '"':
+				// A closed value followed by key": lost both the comma and
+				// opening key quote. Repair before inner-object salvage (ChenWeb#64).
+				if property := malformedProperty.FindStringSubmatch(s[i+1:]); property != nil && strings.HasPrefix(strings.TrimSpace(property[3]), `"`) {
+					b.WriteString(`","`)
+					b.WriteString(property[1] + property[2] + property[3])
+					i += len(property[0])
+					inString = false
+					changed = true
+					continue
+				}
 				if looksLikeStringTerminator(s, i+1) {
 					b.WriteByte(c)
 					inString = false

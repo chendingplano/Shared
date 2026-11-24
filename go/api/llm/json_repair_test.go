@@ -203,3 +203,15 @@ func TestRepairLLMJSONQuotesBareTableRowCitation(t *testing.T) {
 		t.Fatalf("RepairLLMJSON = %q, %t, want %q, true", got, ok, want)
 	}
 }
+
+func TestRepairLLMJSONMissingCommaAndPropertyQuote(t *testing.T) {
+	raw := `{"v":2,"p":[{"x":"Sample instruction."s":[10],"o":[]},{"x":"Second instruction.","s":[11],"o":[]}]}`
+	got, err := parseLLMJSONMap(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, ok := got["p"].([]any)
+	if !ok || len(rows) != 2 || rows[0].(map[string]any)["x"] != "Sample instruction." {
+		t.Fatalf("outer response lost: %#v", got)
+	}
+}
