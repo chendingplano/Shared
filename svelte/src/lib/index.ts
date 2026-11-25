@@ -60,3 +60,6 @@ export { AllowedMimeTypes, isAllowedMimeType } from './types/IconTypes';
 export { default as Emoji } from './components/emoji/Emoji.svelte';
 export { default as EmojiSearchPicker } from './components/emoji/EmojiSearchPicker.svelte';
 export * from './stores/emojiLibrary';
+
+export { buttonSound } from './utils/buttonSound';
+export type { ButtonSoundOptions } from './utils/buttonSound';
