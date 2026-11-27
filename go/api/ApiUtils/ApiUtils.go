@@ -844,6 +844,7 @@ func CreatePGDB(logger ApiTypes.JimoLogger, config *ApiTypes.DatabaseConfig) err
 		logger.Error("Failed to connect to database", "error", err)
 		return err
 	}
+	config.ProjectDBHandle.SetMaxOpenConns(config.MaxConnections)
 
 	// Test the connection
 	if err = config.ProjectDBHandle.Ping(); err != nil {
@@ -868,6 +869,7 @@ func CreatePGDB(logger ApiTypes.JimoLogger, config *ApiTypes.DatabaseConfig) err
 	if err != nil {
 		return fmt.Errorf("(MID_26031046) failed to open shared PG connection: %w", err)
 	}
+	config.SharedDBHandle.SetMaxOpenConns(config.MaxConnections)
 	if err = config.SharedDBHandle.Ping(); err != nil {
 		return fmt.Errorf("(MID_26031047) failed connecting PostgreSQL for shared DB (SHD_DBS_056), error: %w", err)
 	}
@@ -888,6 +890,7 @@ func CreatePGDB(logger ApiTypes.JimoLogger, config *ApiTypes.DatabaseConfig) err
 	if err != nil {
 		return fmt.Errorf("(MID_26031042) Failed to connect to autotester PG (SHD_DBS_050) error:%w", err)
 	}
+	config.AutotesterDBHandle.SetMaxOpenConns(config.MaxConnections)
 
 	// Test the connection
 	if err = config.AutotesterDBHandle.Ping(); err != nil {
