@@ -215,3 +215,23 @@ func TestRepairLLMJSONMissingCommaAndPropertyQuote(t *testing.T) {
 		t.Fatalf("outer response lost: %#v", got)
 	}
 }
+
+func TestRepairPrematureCitationArrayClose(t *testing.T) {
+	for _, key := range []string{"s", "l", "source_line_spans", "evidence_lines"} {
+		input := `{"` + key + `":["10-12",20],21,"23#r2"],"n":"sample"}`
+		want := `{"` + key + `":["10-12",20,21,"23#r2"],"n":"sample"}`
+		got, ok := RepairLLMJSON(input)
+		if !ok || got != want {
+			t.Fatalf("%s: %q, %t", key, got, ok)
+		}
+	}
+	for _, input := range []string{`{"s":[10],"word"]}`, `{"s":[10],{"n":20}]}`, `{"values":[10],20]}`} {
+		if got, ok := RepairLLMJSON(input); ok {
+			t.Fatalf("unsupported repair: %q => %q", input, got)
+		}
+	}
+	valid := `{"s":[10],"other":[20,21]}`
+	if got, ok := RepairLLMJSON(valid); !ok || got != valid {
+		t.Fatalf("valid JSON changed: %q", got)
+	}
+}
