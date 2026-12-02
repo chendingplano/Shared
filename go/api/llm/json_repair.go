@@ -49,6 +49,12 @@ func RepairLLMJSON(raw string) (string, bool) {
 		candidates = append(candidates, joined)
 	}
 
+	// A model can switch mid-response to backslash-escaping JSON syntax quotes
+	// (e.g. [10],\"o\":\"d\"). Unescape only from the first structural \" (ChenWeb#87).
+	if unescaped, ok := unescapeStructuralQuotes(raw); ok {
+		candidates = append(candidates, unescaped)
+	}
+
 	// Every candidate is tried as-is before any is given the string
 	// repair. That repair escapes stray quotes, so on a broken span array whose
 	// quotes happen to pair up it returns valid JSON holding a corrupted span
@@ -75,6 +81,34 @@ func RepairLLMJSON(raw string) (string, bool) {
 // malformedProperty matches an identifier followed by a colon, with or
 // without the original closing quote. Check it only outside strings.
 var malformedProperty = regexp.MustCompile(`^([ \t\r\n]*)([A-Za-z_][A-Za-z0-9_]*)("?[ \t\r\n]*:)`)
+
+func unescapeStructuralQuotes(s string) (string, bool) {
+	inString := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inString {
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		if c == '"' {
+			inString = true
+			continue
+		}
+		if c == '\\' && i+1 < len(s) && s[i+1] == '"' {
+			return s[:i] + strings.ReplaceAll(s[i:], `\"`, `"`), true
+		}
+	}
+	return s, false
+}
 
 func repairJSONStringSyntax(s string) (string, bool) {
 	if strings.TrimSpace(s) == "" {

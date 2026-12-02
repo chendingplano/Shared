@@ -235,3 +235,17 @@ func TestRepairPrematureCitationArrayClose(t *testing.T) {
 		t.Fatalf("valid JSON changed: %q", got)
 	}
 }
+
+func TestRepairMidObjectEscapedStructuralQuotes(t *testing.T) {
+	input := `{"v":2,"p":[{"n":"unit \"A\"","s":[10],\"o\":\"d\",\"q\":0.9},{\"n\":\"unit B\",\"s\":[\"11#r1\"],\"o\":\"m\"}]}`
+	want := `{"v":2,"p":[{"n":"unit \"A\"","s":[10],"o":"d","q":0.9},{"n":"unit B","s":["11#r1"],"o":"m"}]}`
+	got, ok := RepairLLMJSON(input)
+	if !ok || got != want {
+		t.Fatalf("RepairLLMJSON() = %q, %t, want %q, true", got, ok, want)
+	}
+	// Properly escaped quotes inside strings must remain untouched.
+	valid := `{"v":2,"p":[{"n":"unit \"A\"","o":"d"}]}`
+	if got, ok := RepairLLMJSON(valid); !ok || got != valid {
+		t.Fatalf("valid JSON changed: %q", got)
+	}
+}
