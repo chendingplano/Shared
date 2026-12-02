@@ -27,12 +27,12 @@ func (*fakeClient) Stream(context.Context, llm.Request, llm.StreamHandler) error
 func TestDescribe(t *testing.T) {
 	data := []byte("\x89PNG\r\n\x1a\nimage")
 	f := &fakeClient{content: " A diagram. "}
-	got, err := Describe(context.Background(), f, llm.Request{Model: "test-vision", UserID: "user", RecordID: 42}, data, "describe")
+	got, err := Describe(context.Background(), f, llm.Request{Model: "test-vision", UserID: "user", RecordID: 42, RunID: 73}, data, "describe")
 	if err != nil || got != "A diagram." {
 		t.Fatalf("%q %v", got, err)
 	}
 	r := f.request
-	if r.UserID != "user" || r.RecordID != 42 || r.Messages[0].Parts[1].MIME != "image/png" || r.Messages[0].Parts[1].ImageB64 != base64.StdEncoding.EncodeToString(data) {
+	if r.UserID != "user" || r.RecordID != 42 || r.RunID != 73 || r.Messages[0].Parts[1].MIME != "image/png" || r.Messages[0].Parts[1].ImageB64 != base64.StdEncoding.EncodeToString(data) {
 		t.Fatalf("bad request: %+v", r)
 	}
 	for _, bad := range [][]byte{nil, []byte("not an image"), make([]byte, MaxBytes+1)} {

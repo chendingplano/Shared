@@ -38,14 +38,15 @@ func newOpenAIClientWithLogger(cfg ProviderConfig, baseURL string, logger ApiTyp
 }
 
 type oaRequestBody struct {
-	Model       string          `json:"model"`
-	Messages    []oaMessage     `json:"messages"`
-	Temperature *float64        `json:"temperature,omitempty"`
-	MaxTokens   *int            `json:"max_tokens,omitempty"`
-	TopP        *float64        `json:"top_p,omitempty"`
-	Stream      bool            `json:"stream,omitempty"`
-	Tools       []oaTool        `json:"tools,omitempty"`
-	ToolChoice  json.RawMessage `json:"tool_choice,omitempty"`
+	Model       string            `json:"model"`
+	Messages    []oaMessage       `json:"messages"`
+	Temperature *float64          `json:"temperature,omitempty"`
+	MaxTokens   *int              `json:"max_tokens,omitempty"`
+	TopP        *float64          `json:"top_p,omitempty"`
+	Stream      bool              `json:"stream,omitempty"`
+	Tools       []oaTool          `json:"tools,omitempty"`
+	ToolChoice  json.RawMessage   `json:"tool_choice,omitempty"`
+	Thinking    map[string]string `json:"thinking,omitempty"`
 }
 
 type oaMessage struct {
@@ -199,6 +200,9 @@ func (c *openaiClient) buildBody(req Request, stream bool) ([]byte, error) {
 		MaxTokens:   req.MaxTokens,
 		TopP:        req.TopP,
 		Stream:      stream,
+	}
+	if thinking := normalizeThinkingType(c.cfg.Extra["thinking_type"]); thinking != "" {
+		body.Thinking = map[string]string{"type": thinking}
 	}
 	for _, t := range req.Tools {
 		body.Tools = append(body.Tools, oaTool{

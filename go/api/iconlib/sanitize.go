@@ -6,15 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
+	"unicode"
 )
 
-// Elements and attributes allowed in a library icon. Anything else (script,
+// Elements and attributes allowed in a static icon or chart. Anything else (script,
 // foreignObject, style, event handlers, external references) is dropped.
 var allowedElems = map[string]bool{
 	"svg": true, "g": true, "path": true, "circle": true, "ellipse": true, "line": true,
 	"polyline": true, "polygon": true, "rect": true, "defs": true, "clipPath": true,
 	"mask": true, "title": true, "desc": true,
+	"text": true, "tspan": true, "marker": true,
 }
 
 var allowedAttrs = map[string]bool{
@@ -26,6 +29,11 @@ var allowedAttrs = map[string]bool{
 	"fill-opacity": true, "fill-rule": true, "clip-rule": true, "opacity": true,
 	"transform": true, "id": true, "clip-path": true, "mask": true, "xmlns": true,
 	"preserveAspectRatio": true,
+	"dx":                  true, "dy": true, "font-family": true, "font-size": true, "font-weight": true,
+	"font-style": true, "text-anchor": true, "dominant-baseline": true,
+	"marker-start": true, "marker-mid": true, "marker-end": true,
+	"markerWidth": true, "markerHeight": true, "markerUnits": true,
+	"refX": true, "refY": true, "orient": true,
 }
 
 // SanitizeSVG returns a re-serialised copy of svg containing only allowed
@@ -47,6 +55,9 @@ func SanitizeSVG(svg string) (string, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if sawRoot && len(stack) == 0 {
+				return "", errors.New("SVG must contain exactly one root element (MID-20261202-59)")
+			}
 			if !sawRoot && t.Name.Local != "svg" {
 				return "", errors.New("root element must be <svg>")
 			}
@@ -77,6 +88,9 @@ func SanitizeSVG(svg string) (string, error) {
 				out.WriteString("</" + t.Name.Local + ">")
 			}
 		case xml.CharData:
+			if len(stack) == 0 && strings.TrimSpace(string(t)) != "" {
+				return "", errors.New("text outside the SVG root is not allowed (MID-20261202-92)")
+			}
 			if len(stack) > 0 && stack[len(stack)-1] {
 				xml.EscapeText(&out, t)
 			}
@@ -88,11 +102,20 @@ func SanitizeSVG(svg string) (string, error) {
 	return out.String(), nil
 }
 
+var localPaintURL = regexp.MustCompile(`url\((?:#[a-z0-9_.:-]+|'#[a-z0-9_.:-]+'|"#[a-z0-9_.:-]+")\)`)
+
 func unsafeValue(v string) bool {
-	l := strings.ToLower(strings.ReplaceAll(v, " ", ""))
+	l := strings.ToLower(strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, v))
+	// Only local fragment references may be used for paint, clipping or arrows.
+	l = localPaintURL.ReplaceAllString(l, "")
 	return strings.Contains(l, "javascript:") || strings.Contains(l, "data:") ||
-		strings.Contains(l, "url(http") || strings.Contains(l, "url('http") || strings.Contains(l, `url("http`) ||
-		strings.Contains(l, "//")
+		strings.Contains(l, "url(") ||
+		strings.Contains(l, "//") || strings.Contains(l, `\`)
 }
 
 func escapeAttr(v string) string {
