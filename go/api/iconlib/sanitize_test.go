@@ -47,3 +47,33 @@ func TestSanitizeKeepsLucideIcon(t *testing.T) {
 		t.Fatalf("lost content: %s", got)
 	}
 }
+
+func TestSanitizeKeepsChartLabelsAndArrowheads(t *testing.T) {
+	in := `<svg viewBox="0 0 400 800"><defs><marker id="arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6 Z"/></marker></defs><text x="100" y="90" font-size="16" text-anchor="middle"><tspan dy="20">审核</tspan></text><path d="M100 100 V200" marker-end="url(#arrow)"/></svg>`
+	got, err := SanitizeSVG(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fragment := range []string{"<marker", `markerWidth="6"`, `refX="5"`, `orient="auto"`, "<text", "<tspan", "审核", `dy="20"`, `font-size="16"`, `text-anchor="middle"`, `marker-end="url(#arrow)"`} {
+		if !strings.Contains(got, fragment) {
+			t.Errorf("lost %s in %s", fragment, got)
+		}
+	}
+}
+
+func TestSanitizeBlocksNonlocalResources(t *testing.T) {
+	for _, value := range []string{`url(assets/paint.svg#x)`, `url(&#10;https://example.test/x)`, `url(&#9;data:image/svg+xml,x)`, `url( /paint.svg#x)`, `u\72l(relative.svg)`} {
+		got, err := SanitizeSVG(`<svg><rect fill="` + value + `"/></svg>`)
+		if err != nil || strings.Contains(got, "fill=") {
+			t.Errorf("external resource survived: %q: %s %v", value, got, err)
+		}
+	}
+}
+
+func TestSanitizeRejectsMultipleRootsAndTrailingText(t *testing.T) {
+	for _, input := range []string{`<svg/><svg/>`, `<svg/><rect/>`, `<svg/>trailing`} {
+		if _, err := SanitizeSVG(input); err == nil {
+			t.Errorf("accepted invalid SVG document: %s", input)
+		}
+	}
+}

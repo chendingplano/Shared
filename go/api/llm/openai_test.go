@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +14,24 @@ import (
 
 	"github.com/chendingplano/shared/go/api/loggerutil"
 )
+
+func TestOpenAICompatibleThinkingSetting(t *testing.T) {
+	for _, setting := range []string{"enabled", "disabled", ""} {
+		client := newOpenAIClientWithLogger(ProviderConfig{Extra: map[string]string{"thinking_type": setting}}, "http://example.test", nil)
+		body, err := client.buildBody(Request{Model: "fixture"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatal(err)
+		}
+		thinking, ok := payload["thinking"].(map[string]any)
+		if setting == "" && ok || setting != "" && (!ok || thinking["type"] != setting) {
+			t.Fatalf("setting %q: %s", setting, body)
+		}
+	}
+}
 
 type testUsageCaptureSink struct {
 	mu      sync.Mutex
