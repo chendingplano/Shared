@@ -46,6 +46,7 @@ import (
 	"github.com/chendingplano/shared/go/api/ApiTypes"
 	gooselib "github.com/pressly/goose/v3"
 	goosedb "github.com/pressly/goose/v3/database"
+	"github.com/pressly/goose/v3/lock"
 )
 
 // Migrator wraps a goose.Provider and integrates with the shared library's
@@ -88,6 +89,26 @@ func ensureGooseVersionTable(
 	if db == nil {
 		return fmt.Errorf("database connection is nil (MID_26033103)")
 	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin goose table init tx: %w (MID-20261202-94)", err)
+	}
+	defer tx.Rollback()
+	if dialect == gooselib.DialectPostgres {
+		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", lock.DefaultLockID); err != nil {
+			return fmt.Errorf("failed to lock goose table initialization: %w (MID-20261202-99)", err)
+		}
+	}
+	if err := ensureGooseVersionTableLocked(ctx, tx, dialect, tableName); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit goose table initialization: %w (MID-20261202-06)", err)
+	}
+	return nil
+}
+
+func ensureGooseVersionTableLocked(ctx context.Context, db goosedb.DBTxConn, dialect gooselib.Dialect, tableName string) error {
 
 	store, err := goosedb.NewStore(goosedb.Dialect(dialect), tableName)
 	if err != nil {
@@ -105,20 +126,11 @@ func ensureGooseVersionTable(
 	}
 
 	if !exists {
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			return fmt.Errorf("failed to begin goose table init tx (MID_26033107): %w", err)
-		}
-		defer tx.Rollback()
-
-		if err := store.CreateVersionTable(ctx, tx); err != nil {
+		if err := store.CreateVersionTable(ctx, db); err != nil {
 			return fmt.Errorf("failed to create goose version table (MID_26033108): %w", err)
 		}
-		if err := store.Insert(ctx, tx, goosedb.InsertRequest{Version: 0}); err != nil {
+		if err := store.Insert(ctx, db, goosedb.InsertRequest{Version: 0}); err != nil {
 			return fmt.Errorf("failed to seed goose version table (MID_26033109): %w", err)
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("failed to commit goose table init tx (MID_26033110): %w", err)
 		}
 		return nil
 	}
@@ -362,7 +374,7 @@ func NewWithDB(db *sql.DB,
 	traceLogger := newGooseVerboseLogger(logger)
 	gooselib.SetLogger(traceLogger)
 
-	opts := buildProviderOptions(cfg)
+	opts := buildProviderOptions(cfg, dialect)
 	logger.Info("Initializing goose migrator",
 		"db_type", dbType,
 		"table_name", cfg.TableName,
@@ -426,7 +438,7 @@ func (m *Migrator) rebuildProvider() error {
 		return nil
 	}
 
-	opts := buildProviderOptions(m.cfg)
+	opts := buildProviderOptions(m.cfg, m.dialect)
 	provider, err := gooselib.NewProvider(m.dialect, m.db, m.cfg.MigrationsFS, opts...)
 	if err != nil {
 		return fmt.Errorf("failed to rebuild goose provider (MID_060221143010): %w", err)
@@ -435,8 +447,12 @@ func (m *Migrator) rebuildProvider() error {
 	return nil
 }
 
-func buildProviderOptions(goose_cfg ApiTypes.MigrationConfig) []gooselib.ProviderOption {
+func buildProviderOptions(goose_cfg ApiTypes.MigrationConfig, dialect gooselib.Dialect) []gooselib.ProviderOption {
 	var opts []gooselib.ProviderOption
+	if dialect == gooselib.DialectPostgres {
+		locker, _ := lock.NewPostgresSessionLocker()
+		opts = append(opts, gooselib.WithSessionLocker(locker))
+	}
 	if goose_cfg.TableName != "" {
 		opts = append(opts, gooselib.WithTableName(goose_cfg.TableName))
 	}
