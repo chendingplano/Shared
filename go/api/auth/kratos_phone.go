@@ -212,6 +212,17 @@ func HandlePhoneVerifyCodeKratos(c echo.Context) error {
 				errorMessage = parseKratosUIError(respBody, errorMessage)
 			}
 			logger.Warn("phone registration verify failed", "phone", req.Phone, "error", err)
+			LogLoginAttempt(c, LoginLogParams{
+				LoginMethod:    "kratos_phone_registration",
+				FlowType:       req.FlowType,
+				FlowID:         req.FlowID,
+				Status:         "failed",
+				FailureReason:  errorMessage,
+				HTTPStatus:     http.StatusUnauthorized,
+				Identifier:     req.Phone,
+				IdentifierType: "phone",
+				Details:        map[string]any{"loc": "SHD_PHN_072813", "error": err.Error()},
+			})
 			return c.JSON(http.StatusUnauthorized, KratosErrorResponse{Status: "error", Message: errorMessage, LOC: "SHD_PHN_072813"})
 		}
 		session = result.Session
@@ -232,7 +243,18 @@ func HandlePhoneVerifyCodeKratos(c echo.Context) error {
 			if respBody := readAndCloseBody(resp); len(respBody) > 0 {
 				errorMessage = parseKratosUIError(respBody, errorMessage)
 			}
-			logger.Warn("phone login verify failed", "phone", req.Phone, "error", err)
+			logger.Info("phone login verify failed", "phone", req.Phone, "error", err)
+			LogLoginAttempt(c, LoginLogParams{
+				LoginMethod:    "kratos_phone_login",
+				FlowType:       req.FlowType,
+				FlowID:         req.FlowID,
+				Status:         "failed",
+				FailureReason:  errorMessage,
+				HTTPStatus:     http.StatusUnauthorized,
+				Identifier:     req.Phone,
+				IdentifierType: "phone",
+				Details:        map[string]any{"loc": "SHD_PHN_072814", "error": err.Error()},
+			})
 			return c.JSON(http.StatusUnauthorized, KratosErrorResponse{Status: "error", Message: errorMessage, LOC: "SHD_PHN_072814"})
 		}
 		session = &result.Session
@@ -244,6 +266,17 @@ func HandlePhoneVerifyCodeKratos(c echo.Context) error {
 
 	if session == nil || sessionToken == nil {
 		logger.Error("phone verify succeeded but no session/token returned", "phone", req.Phone, "flow_type", req.FlowType)
+		LogLoginAttempt(c, LoginLogParams{
+			LoginMethod:    "kratos_phone_" + req.FlowType,
+			FlowType:       req.FlowType,
+			FlowID:         req.FlowID,
+			Status:         "failed",
+			FailureReason:  "Verification succeeded but session creation failed",
+			HTTPStatus:     http.StatusInternalServerError,
+			Identifier:     req.Phone,
+			IdentifierType: "phone",
+			Details:        map[string]any{"loc": "SHD_PHN_072816"},
+		})
 		return c.JSON(http.StatusInternalServerError, KratosErrorResponse{Status: "error", Message: "Verification succeeded but session creation failed", LOC: "SHD_PHN_072816"})
 	}
 
@@ -255,6 +288,18 @@ func HandlePhoneVerifyCodeKratos(c echo.Context) error {
 	}
 	customLayout := "2006-01-02 15:04:05"
 	expiredTimeStr := time.Now().Add(cookieTimeoutHours()).Format(customLayout)
+	LogLoginAttempt(c, LoginLogParams{
+		LoginMethod:    "kratos_phone_" + req.FlowType,
+		FlowType:       req.FlowType,
+		FlowID:         req.FlowID,
+		Status:         "success",
+		HTTPStatus:     http.StatusOK,
+		Identifier:     req.Phone,
+		IdentifierType: "phone",
+		UserID:         identityID,
+		SessionID:      session.Id,
+		Details:        map[string]any{"loc": "SHD_PHN_072820"},
+	})
 	sysdatastores.AddSessionLog(sysdatastores.SessionLogDef{
 		LoginMethod:  "kratos_phone_" + req.FlowType,
 		SessionID:    session.Id,
