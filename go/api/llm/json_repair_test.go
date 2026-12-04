@@ -2,6 +2,27 @@ package llm
 
 import "testing"
 
+func TestRepairLLMJSONMissingCitationArrayOpen(t *testing.T) {
+	input := `{"v":2,"p":[{"n":"example","s":1156],"o":"m"},{"n":"other","s":[2]}]}`
+	want := `{"v":2,"p":[{"n":"example","s":[1156],"o":"m"},{"n":"other","s":[2]}]}`
+	got, ok := RepairLLMJSON(input)
+	if !ok || got != want {
+		t.Fatalf("RepairLLMJSON() = %q, %t; want %q, true", got, ok, want)
+	}
+	for _, input := range []string{
+		`{"x":1156],"o":"m"}`,
+		`{"s":0],"o":"m"}`,
+	} {
+		if got, ok := RepairLLMJSON(input); ok {
+			t.Fatalf("unexpected repair of %q: %q", input, got)
+		}
+	}
+	valid := `{"s":1156,"o":"m"}`
+	if got, ok := RepairLLMJSON(valid); !ok || got != valid {
+		t.Fatalf("valid JSON changed: %q, %t", got, ok)
+	}
+}
+
 func TestRepairLLMJSON(t *testing.T) {
 	tests := []struct {
 		name   string

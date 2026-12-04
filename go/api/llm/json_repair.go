@@ -33,6 +33,11 @@ func RepairLLMJSON(raw string) (string, bool) {
 	if rebuilt, ok := rebuildBrokenNumericArrays(raw); ok {
 		candidates = append(candidates, rebuilt)
 	}
+	// A single citation can retain its closing bracket but lose its opening
+	// bracket. Limit this repair to known citation fields (ChenWeb#97).
+	if fixed := missingSpanArrayOpen.ReplaceAllString(raw, `${1}[${2}]${3}`); fixed != raw {
+		candidates = append(candidates, fixed)
+	}
 
 	// A citation array can be closed before its remaining line numbers.
 	// Rejoin only known span fields with wholly valid span tokens (ChenWeb#72).
@@ -276,3 +281,5 @@ func quoteBareSpanTokens(s string) (string, bool) {
 // A property followed by bare numeric/range/row tokens cannot be valid JSON;
 // unlike a generic bracket repair, this does not reinterpret nested value arrays.
 var prematureSpanArrayClose = regexp.MustCompile(`("(?:s|l|source_line_spans|evidence_lines)"\s*:\s*\[)([^\[\]{}]*)\]((?:\s*,\s*(?:[0-9]+|"[0-9]+(?:-[0-9]+|#[hr][0-9]+)?"))+)(?:\s*)\]`)
+
+var missingSpanArrayOpen = regexp.MustCompile(`("(?:s|l|source_line_spans|evidence_lines)"\s*:\s*)([1-9][0-9]*)\](\s*,\s*"[A-Za-z_][A-Za-z0-9_]*"\s*:)`)
