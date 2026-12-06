@@ -99,6 +99,11 @@ func optionsFromConfig(cfg serverConfig) (*server.Options, error) {
 		Username:      cfg.Username,
 		Password:      cfg.Password,
 		Authorization: cfg.Token,
+		// nets-server owns SIGINT/SIGTERM handling (see the signal wait in
+		// newRootCmd). Without NoSigs the embedded server also traps the
+		// signal and calls Shutdown concurrently, which races on
+		// shutdownEventing and panics with "close of nil channel".
+		NoSigs: true,
 	}
 	return opts, nil
 }

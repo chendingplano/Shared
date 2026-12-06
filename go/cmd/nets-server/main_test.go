@@ -78,6 +78,9 @@ func TestOptionsFromConfig_BuildsJetStreamOptions(t *testing.T) {
 	if opts.HTTPPort != 8222 {
 		t.Fatalf("expected http port 8222, got %d", opts.HTTPPort)
 	}
+	if !opts.NoSigs {
+		t.Fatalf("expected NoSigs so only nets-server handles shutdown signals")
+	}
 }
 
 func TestParseEnvIntDefault(t *testing.T) {
