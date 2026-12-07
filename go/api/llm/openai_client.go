@@ -291,7 +291,7 @@ func (c *OpenAIJSONClient) extractTextWithFormat(ctx context.Context, in JSONExt
 
 	body := map[string]any{
 		"model":    model,
-		"messages": buildMessages(prompt, in.InputText, in.DocumentFirst),
+		"messages": buildMessages(prompt, in.InputText, in.DocumentFirst, UntrustedDocumentFromContext(ctx)),
 	}
 	if !c.OmitTemperature {
 		body["temperature"] = 0
@@ -524,8 +524,21 @@ func buildChatCompletionsEndpoint(baseURL string) string {
 	return base + "/v1/chat/completions"
 }
 
-func buildMessages(prompt string, documentText string, documentFirst bool) []map[string]string {
+func buildMessages(prompt string, documentText string, documentFirst bool, untrusted ...bool) []map[string]string {
 	const documentPlaceholder = "{{DOCUMENT_TEXT}}"
+	if len(untrusted) > 0 && untrusted[0] {
+		// Authored tasks retain the system role. The document never replaces a
+		// system placeholder or shares a message with task instructions, even
+		// when the caller requests the legacy document-first cache layout.
+		systemPrompt := strings.ReplaceAll(prompt, documentPlaceholder, "")
+		envelope, _ := json.Marshal(struct {
+			Document string `json:"document"`
+		}{Document: documentText})
+		return []map[string]string{
+			{"role": "system", "content": systemPrompt + "\n\n" + strings.TrimSpace(untrustedDocumentInstruction)},
+			{"role": "user", "content": string(envelope)},
+		}
+	}
 	if strings.Contains(prompt, documentPlaceholder) {
 		systemPrompt := strings.ReplaceAll(prompt, documentPlaceholder, documentText)
 		return []map[string]string{
@@ -553,7 +566,13 @@ func buildMessages(prompt string, documentText string, documentFirst bool) []map
 // request. It is intended for debugging/logging so callers can inspect the
 // real prompt layout rather than the raw JSONExtractionInput field order.
 func PreviewMessages(in JSONExtractionInput) []map[string]string {
-	return buildMessages(in.PromptText, in.InputText, in.DocumentFirst)
+	return PreviewMessagesWithContext(context.Background(), in)
+}
+
+// PreviewMessagesWithContext includes the caller's untrusted-document policy in
+// the preview. Use it when the extraction context may have that policy set.
+func PreviewMessagesWithContext(ctx context.Context, in JSONExtractionInput) []map[string]string {
+	return buildMessages(in.PromptText, in.InputText, in.DocumentFirst, UntrustedDocumentFromContext(ctx))
 }
 
 func normalizeThinkingType(raw string) string {
