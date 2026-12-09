@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -143,7 +144,7 @@ func (k *KratosClient) ValidateSession(c echo.Context) (*ory.Session, error) {
 	if sessionToken == "" {
 		if cookie, err := c.Cookie("session_token"); err == nil && cookie.Value != "" {
 			sessionToken = cookie.Value
-			k.logger.Info("Using session token from cookie", "token", sessionToken[:min(10, len(sessionToken))]+"...")
+			k.logger.Debug("Using session token from cookie")
 		}
 	}
 
@@ -519,6 +520,26 @@ func HandleEmailLoginKratosBase(
 	isOwner = info.IsOwner
 	avatar := info.Avatar
 
+	// An unverified account gets no session: answer before any cookie is set,
+	// and end the session Kratos just made so its token is worth nothing.
+	if !isIdentityEmailVerified(identity) {
+		logger.Warn("login succeeded but email not verified",
+			"email", email,
+			"identity_id", identity.Id)
+		if successfulLogin.SessionToken != nil {
+			if err := kratosClient.LogoutNativeSession(ctx, *successfulLogin.SessionToken); err != nil {
+				logger.Error("Could not end the session of an unverified login", "identity_id", identity.Id, "error", err)
+			}
+		}
+		return http.StatusForbidden, map[string]interface{}{
+			"status":   "error",
+			"verified": false,
+			"error":    "Email verification required",
+			"code":     "EMAIL_NOT_VERIFIED",
+			"LOC":      "SHD_0403120200",
+		}
+	}
+
 	// Set the session token as a cookie for the frontend
 	// IMPORTANT: We use "session_token" cookie name (not "ory_kratos_session") because:
 	// - "ory_kratos_session" is reserved for browser flow cookies set by Kratos itself
@@ -564,21 +585,6 @@ func HandleEmailLoginKratosBase(
 		ActivityMsg:  &msg,
 		CallerLoc:    "SHD_0211103011",
 	})
-
-	// Check email verification status
-	verified := isIdentityEmailVerified(identity)
-	if !verified {
-		logger.Warn("login succeeded but email not verified",
-			"email", email,
-			"identity_id", identity.Id)
-		return http.StatusForbidden, map[string]interface{}{
-			"status":   "error",
-			"verified": false,
-			"error":    "Email verification required",
-			"code":     "EMAIL_NOT_VERIFIED",
-			"LOC":      "SHD_0403120200",
-		}
-	}
 
 	// Determine redirect URL (use existing GetRedirectURL from auth-util.go)
 	// Note: isOwner handling would need to be added to GetRedirectURL if needed
@@ -2409,6 +2415,17 @@ func HandleRecoverySubmitKratos(c echo.Context) error {
 			})
 		}
 
+		// The same answer whether or not the address has an account.
+		if allowed, _, retryAfter := CheckPasswordResetRateLimit(reqBody.Email); !allowed {
+			logger.Warn("Recovery email rate limit reached")
+			c.Response().Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
+			return c.JSON(http.StatusTooManyRequests, map[string]string{
+				"status":  "error",
+				"message": "Too many reset requests for this email. Please try again later.",
+				"loc":     "SHD_1209090002",
+			})
+		}
+
 		httpClient := &http.Client{Timeout: 10 * time.Second}
 
 		// Step 1: Create a new recovery flow via Kratos API
@@ -2570,8 +2587,9 @@ func HandleRecoverySubmitKratos(c echo.Context) error {
 				if errID, ok := errObj["id"].(string); ok && errID == "browser_location_change_required" {
 					logger.Info("Recovery code verified successfully", "flow_id", reqBody.FlowID)
 
-					// Store recovery flow_id and email in short-lived cookies.
-					// These allow the set-password page to identify the user.
+					// Store the recovery flow_id in a short-lived cookie. The
+					// set-password step asks Kratos whose flow it is (see
+					// passedRecoveryEmail); the browser is never trusted for that.
 					expiry := time.Now().Add(15 * time.Minute)
 					isSecure := os.Getenv("ENV") == "production"
 					c.SetCookie(&http.Cookie{
@@ -2583,16 +2601,6 @@ func HandleRecoverySubmitKratos(c echo.Context) error {
 						Secure:   isSecure,
 						SameSite: http.SameSiteLaxMode,
 					})
-					c.SetCookie(&http.Cookie{
-						Name:     "recovery_email",
-						Value:    reqBody.Email,
-						Path:     "/",
-						Expires:  expiry,
-						HttpOnly: true,
-						Secure:   isSecure,
-						SameSite: http.SameSiteLaxMode,
-					})
-
 					return c.JSON(http.StatusOK, map[string]string{
 						"status": "success",
 					})
@@ -2624,6 +2632,53 @@ func HandleRecoverySubmitKratos(c echo.Context) error {
 	}
 }
 
+const recoveryExpiredMsg = "Recovery session expired or invalid. Please start over."
+
+// passedRecoveryEmail returns the address a recovery flow's code was mailed
+// to, once Kratos says that code was accepted. Kratos ties a code to the last
+// address submitted on the flow and freezes the flow after it passes, so this
+// is the only address the caller has proved they can read. Any other outcome
+// returns a non-200 status and a message safe to show.
+func passedRecoveryEmail(logger ApiTypes.JimoLogger, flowID string) (string, int, string) {
+	if kratosClient == nil {
+		InitKratosClient()
+	}
+	if kratosClient == nil {
+		return "", http.StatusBadGateway, "Could not connect to the authentication service"
+	}
+	httpClient := &http.Client{Timeout: 10 * time.Second}
+	resp, err := httpClient.Get(fmt.Sprintf("%s/self-service/recovery/flows?id=%s",
+		kratosClient.publicURL, url.QueryEscape(flowID)))
+	if err != nil {
+		logger.Error("Failed to check recovery flow", "error", err)
+		return "", http.StatusBadGateway, "Could not connect to the authentication service"
+	}
+	defer resp.Body.Close()
+
+	var flow struct {
+		State string `json:"state"`
+		UI    struct {
+			Nodes []struct {
+				Attributes struct {
+					Name  string `json:"name"`
+					Value any    `json:"value"`
+				} `json:"attributes"`
+			} `json:"nodes"`
+		} `json:"ui"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&flow); err != nil || flow.State != "passed_challenge" {
+		logger.Warn("Recovery flow not passed", "state", flow.State, "status", resp.StatusCode, "error", err)
+		return "", http.StatusUnauthorized, recoveryExpiredMsg
+	}
+	for _, node := range flow.UI.Nodes {
+		if email, _ := node.Attributes.Value.(string); node.Attributes.Name == "email" && email != "" {
+			return email, http.StatusOK, ""
+		}
+	}
+	logger.Error("Passed recovery flow carries no email address", "flow_id", flowID)
+	return "", http.StatusUnauthorized, recoveryExpiredMsg
+}
+
 // HandleSettingsFlowKratos verifies the user has a valid recovery session.
 // Called by the set-password page on load to confirm the user can set a new password.
 func HandleSettingsFlowKratos(c echo.Context) error {
@@ -2642,65 +2697,10 @@ func HandleSettingsFlowKratos(c echo.Context) error {
 		})
 	}
 
-	emailCookie, err := c.Cookie("recovery_email")
-	if err != nil || emailCookie.Value == "" {
-		logger.Warn("No recovery_email cookie found")
-		return c.JSON(http.StatusUnauthorized, map[string]string{
+	if _, status, msg := passedRecoveryEmail(logger, flowCookie.Value); status != http.StatusOK {
+		return c.JSON(status, map[string]string{
 			"status":  "error",
-			"message": "No recovery session. Please start the recovery process again.",
-			"loc":     "SHD_0214160016b",
-		})
-	}
-
-	// Verify the recovery flow is in "passed_challenge" state via Kratos public API
-	if kratosClient == nil {
-		InitKratosClient()
-	}
-
-	ctx := context.Background()
-	httpClient := &http.Client{Timeout: 10 * time.Second}
-
-	kratosURL := fmt.Sprintf("%s/self-service/recovery/flows?id=%s",
-		kratosClient.publicURL, url.QueryEscape(flowCookie.Value))
-	req, err := http.NewRequestWithContext(ctx, "GET", kratosURL, nil)
-	if err != nil {
-		logger.Error("Failed to create Kratos flow check request", "error", err)
-		return c.JSON(http.StatusInternalServerError, map[string]string{
-			"status":  "error",
-			"message": "Internal server error",
-			"loc":     "SHD_0214160017",
-		})
-	}
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		logger.Error("Failed to check recovery flow", "error", err)
-		return c.JSON(http.StatusBadGateway, map[string]string{
-			"status":  "error",
-			"message": "Could not connect to the authentication service",
-			"loc":     "SHD_0214160018",
-		})
-	}
-	defer resp.Body.Close()
-
-	body, _ := io.ReadAll(resp.Body)
-	var flowResult map[string]interface{}
-	if err := json.Unmarshal(body, &flowResult); err != nil {
-		logger.Error("Failed to parse recovery flow response", "error", err)
-		return c.JSON(http.StatusInternalServerError, map[string]string{
-			"status":  "error",
-			"message": "Internal server error",
-			"loc":     "SHD_0214160017b",
-		})
-	}
-
-	state, _ := flowResult["state"].(string)
-	if state != "passed_challenge" {
-		logger.Warn("Recovery flow not in passed_challenge state", "state", state)
-		return c.JSON(http.StatusUnauthorized, map[string]string{
-			"status":  "error",
-			"message": "Recovery session expired or invalid. Please start over.",
+			"message": msg,
 			"loc":     "SHD_0214160017c",
 		})
 	}
@@ -2712,8 +2712,8 @@ func HandleSettingsFlowKratos(c echo.Context) error {
 }
 
 // HandleSettingsSubmitKratos sets a new password after recovery code verification.
-// It reads the recovery cookies, verifies the flow state, looks up the identity
-// by email, and updates the password via the Kratos Admin API.
+// It reads the recovery flow cookie, asks Kratos which address that flow proved,
+// and updates that account's password via the Kratos Admin API.
 func HandleSettingsSubmitKratos(c echo.Context) error {
 	rc := EchoFactory.NewFromEcho(c, "SHD_0214160019")
 	defer rc.Close()
@@ -2742,16 +2742,6 @@ func HandleSettingsSubmitKratos(c echo.Context) error {
 		})
 	}
 
-	emailCookie, err := c.Cookie("recovery_email")
-	if err != nil || emailCookie.Value == "" {
-		logger.Warn("No recovery_email cookie found for password update")
-		return c.JSON(http.StatusUnauthorized, map[string]string{
-			"status":  "error",
-			"message": "No recovery session. Please start the recovery process again.",
-			"loc":     "SHD_0214160021b",
-		})
-	}
-
 	var reqBody struct {
 		Password string `json:"password"`
 	}
@@ -2772,69 +2762,43 @@ func HandleSettingsSubmitKratos(c echo.Context) error {
 		})
 	}
 
-	// Verify the recovery flow is in "passed_challenge" state
-	if kratosClient == nil {
-		InitKratosClient()
-	}
-
-	ctx := context.Background()
-	httpClient := &http.Client{Timeout: 10 * time.Second}
-
-	kratosURL := fmt.Sprintf("%s/self-service/recovery/flows?id=%s",
-		kratosClient.publicURL, url.QueryEscape(flowCookie.Value))
-	flowReq, err := http.NewRequestWithContext(ctx, "GET", kratosURL, nil)
-	if err != nil {
-		logger.Error("Failed to create flow check request", "error", err)
-		return c.JSON(http.StatusInternalServerError, map[string]string{
+	// Same rule as signup. Checked here because this write goes through the
+	// Kratos Admin API, which skips Kratos' own password policy.
+	if pw := ValidatePasswordDefault(reqBody.Password); !pw.Valid {
+		msg := "Password requirements not met"
+		if len(pw.Errors) > 0 {
+			msg = pw.Errors[0]
+		}
+		return c.JSON(http.StatusBadRequest, map[string]string{
 			"status":  "error",
-			"message": "Internal server error",
-			"loc":     "SHD_0214160024",
-		})
-	}
-	flowReq.Header.Set("Accept", "application/json")
-
-	flowResp, err := httpClient.Do(flowReq)
-	if err != nil {
-		logger.Error("Failed to verify recovery flow", "error", err)
-		return c.JSON(http.StatusBadGateway, map[string]string{
-			"status":  "error",
-			"message": "Could not connect to the authentication service",
-			"loc":     "SHD_0214160025",
-		})
-	}
-	defer flowResp.Body.Close()
-
-	flowBody, _ := io.ReadAll(flowResp.Body)
-	var flowResult map[string]interface{}
-	if err := json.Unmarshal(flowBody, &flowResult); err != nil {
-		logger.Error("Failed to parse flow response", "error", err)
-		return c.JSON(http.StatusInternalServerError, map[string]string{
-			"status":  "error",
-			"message": "Internal server error",
-			"loc":     "SHD_0214160024b",
+			"message": msg,
+			"loc":     "SHD_1209090001",
 		})
 	}
 
-	state, _ := flowResult["state"].(string)
-	if state != "passed_challenge" {
-		logger.Warn("Recovery flow not in passed_challenge state for password update", "state", state)
-		return c.JSON(http.StatusUnauthorized, map[string]string{
+	// SECURITY: the account comes from the recovery flow Kratos holds, never
+	// from anything the browser sends.
+	email, status, msg := passedRecoveryEmail(logger, flowCookie.Value)
+	if status != http.StatusOK {
+		return c.JSON(status, map[string]string{
 			"status":  "error",
-			"message": "Recovery session expired or invalid. Please start over.",
+			"message": msg,
 			"loc":     "SHD_0214160024c",
 		})
 	}
 
-	// Look up identity by email via Kratos Admin API
-	userInfo, err := KratosGetIdentityByEmail(logger, emailCookie.Value)
+	userInfo, err := KratosGetIdentityByEmail(logger, email)
 	if err != nil || userInfo == nil {
-		logger.Error("Failed to find identity for recovery", "email", emailCookie.Value, "error", err)
-		return c.JSON(http.StatusInternalServerError, map[string]string{
+		logger.Warn("No identity for a passed recovery flow", "error", err)
+		return c.JSON(http.StatusUnauthorized, map[string]string{
 			"status":  "error",
-			"message": "Could not find account. Please try again.",
+			"message": recoveryExpiredMsg,
 			"loc":     "SHD_0214160026",
 		})
 	}
+
+	ctx := context.Background()
+	httpClient := &http.Client{Timeout: 10 * time.Second}
 
 	// Update password via Kratos Admin API
 	adminURL := getKratosAdminURL()
@@ -2931,6 +2895,14 @@ func HandleSettingsSubmitKratos(c echo.Context) error {
 	}
 
 	logger.Info("Password updated successfully via Admin API", "identity_id", userInfo.UserId)
+
+	// Sign out everything that was signed in as this account: a reset is often
+	// the answer to "someone else is in my account". The password is already
+	// changed, so a failure here is logged, not returned.
+	if err := KratosDeleteIdentitySessions(logger, userInfo.UserId); err != nil {
+		logger.Error("Password reset could not end existing sessions", "identity_id", userInfo.UserId, "error", err)
+	}
+	EvictCachedSessionsForIdentity(userInfo.UserId)
 
 	// Clear recovery cookies
 	secure := shouldUseSecureCookies(c)

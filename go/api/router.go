@@ -68,7 +68,7 @@ func RegisterRoutes(e *echo.Echo) {
 		authMe = auth.HandleAuthMeKratos
 	}
 	e.POST("/auth/email/login", emailLogin)
-	e.POST("/auth/email/signup", emailSignup)
+	e.POST("/auth/email/signup", emailSignup, auth.RateLimitMiddleware(auth.GetSignupRateLimiter()))
 	e.GET("/auth/me", authMe)
 
 	// Kratos-only routes
@@ -78,10 +78,10 @@ func RegisterRoutes(e *echo.Echo) {
 		e.POST("/auth/logout", auth.HandleLogoutKratos)
 		e.POST("/auth/totp/verify", auth.HandleTOTPVerifyKratos)
 		e.GET("/auth/verification/flow", auth.HandleVerificationFlowKratos)
-		e.POST("/auth/verification", auth.HandleVerificationSubmitKratos)
-		e.POST("/auth/recovery", auth.HandleRecoverySubmitKratos)
+		e.POST("/auth/verification", auth.HandleVerificationSubmitKratos, auth.RateLimitMiddleware(auth.GetAuthFlowRateLimiter()))
+		e.POST("/auth/recovery", auth.HandleRecoverySubmitKratos, auth.RateLimitMiddleware(auth.GetAuthFlowRateLimiter()))
 		e.GET("/auth/recovery/settings", auth.HandleSettingsFlowKratos)
-		e.POST("/auth/recovery/settings", auth.HandleSettingsSubmitKratos)
+		e.POST("/auth/recovery/settings", auth.HandleSettingsSubmitKratos, auth.RateLimitMiddleware(auth.GetAuthFlowRateLimiter()))
 	}
 
 	// SMS courier relay (called by Kratos's "sms" courier channel, not by end

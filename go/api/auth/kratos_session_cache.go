@@ -104,3 +104,31 @@ func evictCachedSession(key string) {
 	defer sessionCacheMu.Unlock()
 	delete(sessionCache, key)
 }
+
+// EvictCachedSessionsForIdentity drops every cached lookup that belongs to one
+// identity. Call it after ending that identity's sessions in Kratos (sign out
+// everywhere, password reset); otherwise they keep working for sessionCacheTTL.
+func EvictCachedSessionsForIdentity(identityID string) {
+	evictCachedSessionsWhere(identityID, func(s *ory.Session) bool {
+		return s.Identity != nil && s.Identity.Id == identityID
+	})
+}
+
+// EvictCachedSessionByID does the same for one session ended through the
+// Kratos Admin API, where the caller holds its id and not its cookie.
+func EvictCachedSessionByID(sessionID string) {
+	evictCachedSessionsWhere(sessionID, func(s *ory.Session) bool { return s.Id == sessionID })
+}
+
+func evictCachedSessionsWhere(id string, match func(*ory.Session) bool) {
+	if id == "" {
+		return
+	}
+	sessionCacheMu.Lock()
+	defer sessionCacheMu.Unlock()
+	for key, entry := range sessionCache {
+		if match(entry.session) {
+			delete(sessionCache, key)
+		}
+	}
+}
