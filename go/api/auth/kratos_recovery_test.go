@@ -310,3 +310,25 @@ func TestLoginUnverifiedGetsNoSession(t *testing.T) {
 		t.Fatalf("session ended for token %q, want the one just issued", loggedOut)
 	}
 }
+
+// A lookup already on its way to Kratos when the session is ended must not
+// put the ended session back in the cache.
+func TestEvictedSessionIsNotCachedAgain(t *testing.T) {
+	identity := &ory.Identity{Id: "id-evicted"}
+	byIdentity := &ory.Session{Id: "session-a", Identity: identity}
+	EvictCachedSessionsForIdentity("id-evicted")
+	putCachedSession("key-a", byIdentity)
+	if getCachedSession("key-a") != nil {
+		t.Fatal("a session of an identity just signed out was cached again")
+	}
+	EvictCachedSessionByID("session-b")
+	putCachedSession("key-b", &ory.Session{Id: "session-b", Identity: &ory.Identity{Id: "id-other"}})
+	if getCachedSession("key-b") != nil {
+		t.Fatal("a session just ended by id was cached again")
+	}
+	putCachedSession("key-c", &ory.Session{Id: "session-c", Identity: &ory.Identity{Id: "id-other"}})
+	if getCachedSession("key-c") == nil {
+		t.Fatal("an unrelated session was not cached")
+	}
+	evictCachedSession("key-c")
+}
