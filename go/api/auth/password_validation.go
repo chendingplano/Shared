@@ -72,7 +72,7 @@ func ValidatePassword(password string, reqs PasswordRequirements) PasswordValida
 		result.Errors = append(result.Errors, "Password must contain at least one special character")
 	}
 
-	// Check for common weak patterns
+	// Check against the common password list
 	if isCommonPassword(password) {
 		result.Valid = false
 		result.Errors = append(result.Errors, "Password is too common or easily guessable")
@@ -149,85 +149,6 @@ func isCommonPassword(password string) bool {
 	for _, common := range commonPasswords {
 		if lower == common {
 			return true
-		}
-	}
-
-	// Check for simple patterns
-	if isSequentialPattern(password) {
-		return true
-	}
-
-	if isRepeatingPattern(password) {
-		return true
-	}
-
-	return false
-}
-
-// isSequentialPattern checks for sequential characters like "abcd" or "1234"
-func isSequentialPattern(s string) bool {
-	if len(s) < 4 {
-		return false
-	}
-
-	// Check for ascending or descending sequence
-	ascending := 0
-	descending := 0
-
-	for i := 1; i < len(s); i++ {
-		if s[i] == s[i-1]+1 {
-			ascending++
-		} else {
-			ascending = 0
-		}
-
-		if s[i] == s[i-1]-1 {
-			descending++
-		} else {
-			descending = 0
-		}
-
-		// 3+ consecutive sequential chars is a pattern
-		if ascending >= 3 || descending >= 3 {
-			return true
-		}
-	}
-
-	return false
-}
-
-// isRepeatingPattern checks for repeating characters like "aaaa" or "abab"
-func isRepeatingPattern(s string) bool {
-	if len(s) < 4 {
-		return false
-	}
-
-	// Check for single char repetition (aaaa)
-	sameCount := 1
-	for i := 1; i < len(s); i++ {
-		if s[i] == s[i-1] {
-			sameCount++
-			if sameCount >= 4 {
-				return true
-			}
-		} else {
-			sameCount = 1
-		}
-	}
-
-	// Check for two-char pattern repetition (abab)
-	if len(s) >= 4 {
-		for patLen := 1; patLen <= 2; patLen++ {
-			pattern := s[:patLen]
-			matches := 0
-			for i := 0; i+patLen <= len(s); i += patLen {
-				if s[i:i+patLen] == pattern {
-					matches++
-				}
-			}
-			if matches >= 4 {
-				return true
-			}
 		}
 	}
 
