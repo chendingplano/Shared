@@ -217,7 +217,7 @@ func RateLimitMiddleware(rl *RateLimiter) echo.MiddlewareFunc {
 			c.Response().Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
 
 			if !allowed {
-				c.Response().Header().Set("Retry-After", retryAfter.String())
+				c.Response().Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
 				return c.JSON(http.StatusTooManyRequests, map[string]interface{}{
 					"status":      "error",
 					"message":     "Too many attempts. Please try again later.",
