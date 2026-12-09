@@ -302,6 +302,32 @@ func TestOpenAICompleteUsesDefaultCaptureSinkWhenRequestCaptureMissing(t *testin
 	}
 }
 
+func TestOpenAIStreamReasoningIsOptIn(t *testing.T) {
+	s := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n"))
+	})
+	for _, enabled := range []bool{false, true} {
+		extra := map[string]string{}
+		if enabled {
+			extra["stream_reasoning"] = "true"
+		}
+		client, err := NewClient(ProviderConfig{ID: ProviderOpenAICompatible, BaseURL: s.URL, APIKey: "test", Extra: extra}, loggerutil.CreateDefaultLogger("20261209-521"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reasoning, answer string
+		err = client.Stream(context.Background(), Request{Model: "test", Messages: []Message{{Role: RoleUser, Content: "hi"}}}, func(chunk StreamChunk) error {
+			reasoning += chunk.ReasoningDelta
+			answer += chunk.Delta
+			return nil
+		})
+		if err != nil || answer != "answer" || (reasoning == "thinking") != enabled {
+			t.Fatalf("enabled=%t reasoning=%q answer=%q err=%v", enabled, reasoning, answer, err)
+		}
+	}
+}
+
 func TestOpenAIStreamHappyPath(t *testing.T) {
 	s := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

@@ -52,7 +52,7 @@ type ProviderConfig struct {
 	APIKey      string            // plaintext; never logged
 	ProfileName string            // logical name for usage capture resolution
 	HTTPClient  *http.Client      // optional injection for tests
-	Extra       map[string]string // provider-specific knobs
+	Extra       map[string]string // provider-specific knobs; stream_reasoning=true emits ReasoningDelta for OpenAI-compatible streams
 }
 
 // Role identifies the author of a chat message.
@@ -149,11 +149,12 @@ type Response struct {
 // StreamChunk is one incremental event emitted during a streaming call.
 // At end of stream the adapter emits a final chunk with Done == true.
 type StreamChunk struct {
-	Delta        string
-	ToolCall     *ToolCall
-	Done         bool
-	FinishReason string
-	Usage        *Usage
+	Delta          string
+	ReasoningDelta string // Provider reasoning, emitted only when stream_reasoning is enabled.
+	ToolCall       *ToolCall
+	Done           bool
+	FinishReason   string
+	Usage          *Usage
 }
 
 // StreamHandler is the callback shape for Client.Stream. Returning an error

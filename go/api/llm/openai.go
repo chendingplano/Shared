@@ -143,9 +143,10 @@ type oaStreamFrame struct {
 }
 
 type oaDelta struct {
-	Role      string       `json:"role"`
-	Content   string       `json:"content"`
-	ToolCalls []oaToolCall `json:"tool_calls"`
+	Role             string       `json:"role"`
+	Content          string       `json:"content"`
+	ReasoningContent string       `json:"reasoning_content"`
+	ToolCalls        []oaToolCall `json:"tool_calls"`
 }
 
 func (c *openaiClient) buildBody(req Request, stream bool) ([]byte, error) {
@@ -565,6 +566,11 @@ func (c *openaiClient) Stream(ctx context.Context, req Request, on StreamHandler
 				finishReason = ch.FinishReason
 			}
 			delta := ch.Delta
+			if delta.ReasoningContent != "" && c.cfg.Extra["stream_reasoning"] == "true" {
+				if herr := on(StreamChunk{ReasoningDelta: delta.ReasoningContent}); herr != nil {
+					return herr
+				}
+			}
 			if delta.Content != "" {
 				output.WriteString(delta.Content)
 				if herr := on(StreamChunk{Delta: delta.Content}); herr != nil {
