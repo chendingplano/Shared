@@ -143,6 +143,13 @@ func TestExtractStructuredJSON_AlertsOnlyAfterRetryOutcome(t *testing.T) {
 			if tc.outcome == "recovered" && fields["accepted_response"] != valid {
 				t.Fatalf("accepted response missing: %#v", fields)
 			}
+			guidance := "No action is needed for this recovered call"
+			if tc.outcome == "exhausted" {
+				guidance = "Inspect the rejected answers and correction instructions"
+			}
+			if !strings.Contains(entries[0].message, guidance) {
+				t.Errorf("missing next action %q: %s", guidance, entries[0].message)
+			}
 			if tc.outcome == "exhausted" && len(logger.Errors()) != 1 {
 				t.Fatal("exhausted retries must raise an error")
 			}

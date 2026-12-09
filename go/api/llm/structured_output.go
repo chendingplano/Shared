@@ -175,7 +175,7 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 	}
 	if resultErr == nil && result != nil {
 		outcome = "recovered"
-		fmt.Fprintf(&explanation, "Attempt %d passed the response schema and all configured checks; the answer was accepted. This is software validation, not a human accuracy review. ", attempts)
+		fmt.Fprintf(&explanation, "Attempt %d passed the response schema and all configured checks; the answer was accepted. This is software validation, not a human accuracy review. No action is needed for this recovered call; investigate if the same failure recurs. This outcome does not establish whether the overall operation succeeded. ", attempts)
 		if contract.DescribeCorrection != nil {
 			for _, failure := range failures {
 				if failure.parsed != nil {
@@ -188,9 +188,9 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 		}
 	} else if errors.Is(resultErr, ErrStructuredOutputRetriesExhausted) {
 		outcome = "exhausted"
-		fmt.Fprintf(&explanation, "All %d allowed attempts failed validation. No answer was accepted.", attempts)
+		fmt.Fprintf(&explanation, "All %d allowed attempts failed validation. No answer was accepted. Inspect the rejected answers and correction instructions, fix the response handling or prompt, and retry the affected operation when ready.", attempts)
 	} else {
-		fmt.Fprintf(&explanation, "The call stopped after %d of %d allowed attempts: %v. No answer was accepted.", attempts, maxAttempts, resultErr)
+		fmt.Fprintf(&explanation, "The call stopped after %d of %d allowed attempts: %v. No answer was accepted. Inspect the final error and restore provider access or caller availability before retrying the affected operation.", attempts, maxAttempts, resultErr)
 	}
 	last := failures[len(failures)-1]
 	history, _ := json.Marshal(failures)
