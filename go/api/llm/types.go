@@ -179,6 +179,10 @@ type StructuredOutputContract struct {
 	// A non-nil error is retried like a schema failure, with the error text in
 	// the retry input. It must not modify parsed.
 	CheckParsed func(parsed map[string]any) error
+	// DescribeCorrection optionally explains changes from a rejected parsed
+	// answer to the accepted answer in the final alert. It must not modify
+	// either map. It is not called for parse failures or unsuccessful calls.
+	DescribeCorrection func(rejected, accepted map[string]any) string
 }
 
 // Validate ensures the contract has the minimum fields required to enforce a

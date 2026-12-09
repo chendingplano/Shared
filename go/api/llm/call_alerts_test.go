@@ -31,10 +31,10 @@ func TestExtractJSON_DefersResponseTimeoutAlertsForFallback(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var alerts int
 			loggerutil.SetAlertSink(func(record loggerutil.AlertRecord) {
-				if record.Message == "structured output attempt failed" {
+				if strings.Contains(record.Message, "ChenWeb#117") {
 					alerts++
-					const wantLoc = "MID-20261119-01"
-					if record.Loc != wantLoc || record.Attrs["call_loc"] != wantLoc {
+					wantLoc := record.Loc
+					if !strings.HasPrefix(record.Loc, "MID-20261209-") || record.Attrs["call_loc"] != wantLoc {
 						t.Errorf("provider alert location = %q, call_loc = %q, want %q for both",
 							record.Loc, record.Attrs["call_loc"], wantLoc)
 					}

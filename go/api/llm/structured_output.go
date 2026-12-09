@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -17,7 +18,7 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 	ctx context.Context,
 	in JSONExtractionInput,
 	contract StructuredOutputContract,
-) (*StructuredOutputResult, error) {
+) (result *StructuredOutputResult, resultErr error) {
 	if err := contract.Validate(); err != nil {
 		return nil, err
 	}
@@ -35,9 +36,20 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 	originalInput := in.InputText
 	var lastErr error
 	var lastRaw string
+	var failures []structuredOutputFailure
+	attempts := 0
+	defer func() {
+		if len(failures) > 0 {
+			c.logStructuredOutputOutcome(ctx, in, contract, model, attempts, maxAttempts, failures, result, resultErr)
+		}
+	}()
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		attempts = attempt
 		in.InputText = buildStructuredRetryInput(originalInput, contract.Name, attempt, lastErr)
+		if len(failures) > 0 {
+			failures[len(failures)-1].Correction = buildStructuredRetryInput("", contract.Name, attempt, lastErr)
+		}
 		stage := "provider"
 		var parsed map[string]any
 		content, eventID, err := c.extractTextWithFormat(ctx, in, true, func(content string) error {
@@ -69,13 +81,7 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 			if errors.As(err, &failure) {
 				failure.EventID = eventID
 			}
-			failureIn := in
-			failureIn.CallReason = "extract-structured-json"
-			failureIn.CallLoc = "MID-20261119-03"
-			if stage == "parse" {
-				failureIn.CallLoc = "MID-20261119-02"
-			}
-			c.logStructuredOutputAttemptFailure(ctx, failureIn, contract, model, attempt, maxAttempts, stage, content, lastErr)
+			failures = append(failures, structuredOutputFailure{Attempt: attempt, Stage: stage, Raw: content, Error: lastErr.Error(), EventID: eventID, parsed: parsed})
 			if attempt < maxAttempts {
 				in.Metadata = maps.Clone(in.Metadata)
 				if in.Metadata == nil {
@@ -89,7 +95,7 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 		if err != nil {
 			in.CallReason = "extract-structured-json"
 			in.CallLoc = "MID-20261119-01"
-			c.logStructuredOutputAttemptFailure(ctx, in, contract, model, attempt, maxAttempts, "provider", content, err)
+			failures = append(failures, structuredOutputFailure{Attempt: attempt, Stage: "provider", Raw: content, Error: err.Error(), EventID: eventID})
 			// extractTextWithFormat already captured this attempt's usage event
 			// (including raw_response on error) at the transport layer.
 			if errors.Is(err, ErrLLMResponseTruncated) {
@@ -136,28 +142,70 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 	return nil, exhaustedErr
 }
 
-// Log at the attempt boundary, before retrying or returning an error. Error()
-// deliberately summarizes StructuredOutputError and does not include its Raw
-// field, so logging only a wrapped error loses the values needed to diagnose a
-// schema failure. Never log client credentials, request headers, or arbitrary
-// caller metadata here.
-func (c *OpenAIJSONClient) logStructuredOutputAttemptFailure(ctx context.Context, in JSONExtractionInput, contract StructuredOutputContract, model string, attempt, maxAttempts int, stage, raw string, err error) {
+// Keep diagnostic history local to an invocation, including concurrent calls
+// sharing the same client. A correction is recorded only when actually sent.
+type structuredOutputFailure struct {
+	Attempt    int    `json:"attempt"`
+	Stage      string `json:"failure_stage"`
+	Error      string `json:"error"`
+	Raw        string `json:"raw_response"`
+	EventID    string `json:"event_id"`
+	Correction string `json:"correction_instructions,omitempty"`
+	parsed     map[string]any
+}
+
+func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JSONExtractionInput, contract StructuredOutputContract, model string, attempts, maxAttempts int, failures []structuredOutputFailure, result *StructuredOutputResult, resultErr error) {
+	outcome := "failed"
+	var explanation strings.Builder
+	fmt.Fprintf(&explanation, "Model %q did not produce an accepted answer on its first attempt. ", model)
+	for _, failure := range failures {
+		switch failure.Stage {
+		case "provider":
+			fmt.Fprintf(&explanation, "Attempt %d could not complete the provider request: %s. ", failure.Attempt, failure.Error)
+		case "parse":
+			fmt.Fprintf(&explanation, "Attempt %d could not be read as JSON: %s. ", failure.Attempt, failure.Error)
+		case "schema_validation":
+			fmt.Fprintf(&explanation, "Attempt %d did not match the required response fields: %s. ", failure.Attempt, failure.Error)
+		default:
+			fmt.Fprintf(&explanation, "Attempt %d failed the task's response checks: %s. ", failure.Attempt, failure.Error)
+		}
+		if failure.Correction != "" {
+			fmt.Fprintf(&explanation, "The software sent correction instructions to the same model before attempt %d: %s. ", failure.Attempt+1, failure.Correction)
+		}
+	}
+	if resultErr == nil && result != nil {
+		outcome = "recovered"
+		fmt.Fprintf(&explanation, "Attempt %d passed the response schema and all configured checks; the answer was accepted. This is software validation, not a human accuracy review. ", attempts)
+		if contract.DescribeCorrection != nil {
+			for _, failure := range failures {
+				if failure.parsed != nil {
+					if detail := strings.TrimSpace(contract.DescribeCorrection(failure.parsed, result.Parsed)); detail != "" {
+						explanation.WriteString(detail)
+						explanation.WriteString(" ")
+					}
+				}
+			}
+		}
+	} else if errors.Is(resultErr, ErrStructuredOutputRetriesExhausted) {
+		outcome = "exhausted"
+		fmt.Fprintf(&explanation, "All %d allowed attempts failed validation. No answer was accepted.", attempts)
+	} else {
+		fmt.Fprintf(&explanation, "The call stopped after %d of %d allowed attempts: %v. No answer was accepted.", attempts, maxAttempts, resultErr)
+	}
+	last := failures[len(failures)-1]
+	history, _ := json.Marshal(failures)
 	fields := []any{
-		"record_id", in.RecordID,
-		"run_id", in.RunID,
-		"model_name", model,
-		"provider", normalizeOpenAIJSONProvider(c.Provider, c.BaseURL),
-		"profile_name", c.ProfileName,
-		"prompt_name", in.PromptName,
-		"contract_name", contract.Name,
-		"schema_sha256", fmt.Sprintf("%x", sha256.Sum256(contract.Schema)),
-		"call_reason", in.CallReason,
-		"call_loc", in.CallLoc,
-		"attempt", attempt,
-		"max_attempts", maxAttempts,
-		"failure_stage", stage,
-		"error", err,
-		"raw_response", raw,
+		"record_id", in.RecordID, "run_id", in.RunID,
+		"model_name", model, "provider", normalizeOpenAIJSONProvider(c.Provider, c.BaseURL),
+		"profile_name", c.ProfileName, "prompt_name", in.PromptName,
+		"contract_name", contract.Name, "schema_sha256", fmt.Sprintf("%x", sha256.Sum256(contract.Schema)),
+		"call_reason", in.CallReason, "attempt", attempts, "max_attempts", maxAttempts,
+		"retry_outcome", outcome, "failure_stage", last.Stage,
+		"error", last.Error, "raw_response", last.Raw, "failure_history", string(history),
+		"event_id", last.EventID,
+	}
+	if result != nil {
+		fields = append(fields, "accepted_response", result.Raw, "accepted_event_id", result.EventID)
 	}
 	for _, key := range []string{"chunk_index", "chunk_total", "source_line_start", "source_line_end"} {
 		if value, ok := in.Metadata[key]; ok {
@@ -165,10 +213,22 @@ func (c *OpenAIJSONClient) logStructuredOutputAttemptFailure(ctx context.Context
 		}
 	}
 	logger := c.ensureLogger()
-	if jimoLogger, ok := logger.(*loggerutil.JimoLoggerImpl); ok && in.CallLoc != "" {
-		logger = jimoLogger.WithLocation(in.CallLoc)
+	loc := "MID-20261209-27"
+	if outcome != "recovered" {
+		loc = "MID-20261209-29"
 	}
-	ReportCallAlert(ctx, func() { logger.Warn("structured output attempt failed", fields...) })
+	if jimoLogger, ok := logger.(*loggerutil.JimoLoggerImpl); ok {
+		logger = jimoLogger.WithLocation(loc)
+	}
+	fields = append(fields, "call_loc", loc, "loc", loc)
+	message := strings.TrimSpace(explanation.String()) + " (ChenWeb#117)"
+	ReportCallAlert(ctx, func() {
+		if outcome == "recovered" {
+			logger.Warn(message+" (MID-20261209-27)", fields...)
+		} else {
+			logger.Error(message+" (MID-20261209-29)", fields...)
+		}
+	})
 }
 
 func buildStructuredRetryInput(

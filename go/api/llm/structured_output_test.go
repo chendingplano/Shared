@@ -22,7 +22,7 @@ func TestExtractStructuredJSON_AlertUsesFailureLocation(t *testing.T) {
 	client := &OpenAIJSONClient{BaseURL: srv.URL(), HTTPClient: srv.Client(), ModelName: "test-model", logger: logger}
 	var alerts []loggerutil.AlertRecord
 	loggerutil.SetAlertSink(func(record loggerutil.AlertRecord) {
-		if record.Message == "structured output attempt failed" || record.Message == "client warning" {
+		if strings.Contains(record.Message, "ChenWeb#117") || record.Message == "client warning" {
 			alerts = append(alerts, record)
 		}
 	})
@@ -40,17 +40,14 @@ func TestExtractStructuredJSON_AlertUsesFailureLocation(t *testing.T) {
 	}
 	finish(false)
 	logger.Warn("client warning")
-	if len(alerts) != 3 {
-		t.Fatalf("got %d alerts, want two attempt alerts and one client warning", len(alerts))
+	if len(alerts) != 2 {
+		t.Fatalf("got %d alerts, want one outcome and one client warning", len(alerts))
 	}
-	for i, want := range []string{"MID-20261119-02", "MID-20261119-03"} {
-		if got := alerts[i]; got.Loc != want || got.Attrs["call_loc"] != want || got.ReqID != alerts[2].ReqID {
-			t.Errorf("attempt %d location = %q, call_loc = %q, request ID = %q; want %q for both locations and request ID %q",
-				i+1, got.Loc, got.Attrs["call_loc"], got.ReqID, want, alerts[2].ReqID)
-		}
+	if got := alerts[0]; got.Loc != got.Attrs["call_loc"] || !strings.HasPrefix(got.Loc, "MID-20261209-") || got.ReqID != alerts[1].ReqID {
+		t.Errorf("outcome lost its location or request: %#v", got)
 	}
-	if got := alerts[2].Loc; got != "client-location" {
-		t.Errorf("client warning location = %q, want client-location", got)
+	if alerts[1].Loc != "client-location" {
+		t.Errorf("summary changed client location: %#v", alerts[1])
 	}
 }
 
@@ -80,6 +77,76 @@ func TestExtractStructuredJSON_Success(t *testing.T) {
 	topics, ok := result.Parsed["topics"].([]any)
 	if !ok || len(topics) != 1 {
 		t.Fatalf("topics = %#v", result.Parsed["topics"])
+	}
+}
+
+func TestExtractStructuredJSON_AlertsOnlyAfterRetryOutcome(t *testing.T) {
+	valid := `{"topics":[{"topic_desc":"alarm","lines":["1"]}]}`
+	for _, tc := range []struct {
+		name      string
+		responses []string
+		outcome   string
+	}{
+		{"immediate success", []string{valid}, ""},
+		{"corrected", []string{`{"topics":`, valid}, "recovered"},
+		{"exhausted", []string{`{"topics":`, `{"topics":`}, "exhausted"},
+		{"two corrections", []string{`{"topics":`, `{"topics":`, valid}, "recovered"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := &recordingLogger{}
+			requests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if len(logger.Warnings())+len(logger.Errors()) != 0 {
+					t.Error("alert emitted before the retry outcome")
+				}
+				var body struct{ Messages []struct{ Content string } }
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				if requests > 0 && !strings.Contains(body.Messages[len(body.Messages)-1].Content, "Validation issue:") {
+					t.Error("retry omitted correction")
+				}
+				fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}]}`, tc.responses[requests])
+				requests++
+			}))
+			defer srv.Close()
+			client := &OpenAIJSONClient{BaseURL: srv.URL, HTTPClient: srv.Client(), ModelName: "test-model", logger: logger}
+			contract := testTopicContract()
+			contract.MaxRetries = len(tc.responses) - 1
+			_, err := client.ExtractStructuredJSON(context.Background(), JSONExtractionInput{PromptText: "prompt", InputText: "document", RecordID: 12, RunID: 34, PromptName: "test", CallReason: "test", CallLoc: "test", UserID: "test-user"}, contract)
+			if (err != nil) != (tc.outcome == "exhausted") {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			entries := append(logger.Warnings(), logger.Errors()...)
+			if tc.outcome == "" {
+				if len(entries) != 0 {
+					t.Fatalf("immediate success raised an alert: %v", entries)
+				}
+				return
+			}
+			if len(entries) != 1 {
+				t.Fatalf("got %d alerts, want one final outcome", len(entries))
+			}
+			fields := map[string]any{}
+			for i := 0; i+1 < len(entries[0].args); i += 2 {
+				fields[entries[0].args[i].(string)] = entries[0].args[i+1]
+			}
+			if fields["retry_outcome"] != tc.outcome || fields["attempt"] != len(tc.responses) {
+				t.Fatalf("missing final outcome: %#v", fields)
+			}
+			if !strings.Contains(entries[0].message, "same model") || !strings.Contains(entries[0].message, "Attempt 1") {
+				t.Fatalf("alert does not explain correction: %s", entries[0].message)
+			}
+			if !strings.Contains(fmt.Sprint(fields["failure_history"]), "Retry instructions:") {
+				t.Fatalf("correction history missing: %#v", fields)
+			}
+			if tc.outcome == "recovered" && fields["accepted_response"] != valid {
+				t.Fatalf("accepted response missing: %#v", fields)
+			}
+			if tc.outcome == "exhausted" && len(logger.Errors()) != 1 {
+				t.Fatal("exhausted retries must raise an error")
+			}
+		})
 	}
 }
 
@@ -209,56 +276,56 @@ func TestExtractStructuredJSON_RepairSucceedsWithoutRetry(t *testing.T) {
 	}
 }
 
-func TestExtractStructuredJSON_LogsEveryFailedAttemptWithResponseAndContext(t *testing.T) {
+func TestExtractStructuredJSON_PreservesFailureHistoryWithContext(t *testing.T) {
 	responses := []string{`{"topics":`, `{"topics":[{"lines":["1-2"]}]}`}
 	srv := newStructuredOutputTestServer(t, responses)
 	defer srv.Close()
 	logger := &recordingLogger{}
-	client := &OpenAIJSONClient{
-		BaseURL: srv.URL(), APIKey: "secret-must-not-be-logged", ModelName: "default-model",
-		Provider: ProviderOpenAICompatible, ProfileName: "primary-profile", HTTPClient: srv.Client(), logger: logger,
-	}
+	client := &OpenAIJSONClient{BaseURL: srv.URL(), HTTPClient: srv.Client(), ModelName: "actual-model", APIKey: "secret-must-not-be-logged", logger: logger}
 	contract := testTopicContract()
 	contract.MaxRetries = 1
 	_, err := client.ExtractStructuredJSON(context.Background(), JSONExtractionInput{
-		PromptName: "prompt-provisions-v8.md", PromptText: "prompt", InputText: "document",
-		ModelName: "actual-model", RecordID: 224, RunID: 172, CallReason: "extract_provisions", CallLoc: "chunk",
+		PromptName: "prompt-test.md", PromptText: "prompt", InputText: "document", RecordID: 224, RunID: 172,
+		CallReason: "extract", CallLoc: "chunk", UserID: "test-user",
 		Metadata: map[string]any{"chunk_index": 4, "source_line_start": 10, "source_line_end": 20, "api_key": "metadata-secret"},
 	}, contract)
 	if err == nil {
-		t.Fatal("expected exhausted validation retries")
+		t.Fatal("expected exhausted retries")
 	}
-	var failures []logEntry
-	for _, entry := range logger.Warnings() {
-		if entry.message == "structured output attempt failed" {
-			failures = append(failures, entry)
+	entries := logger.Errors()
+	if len(entries) != 1 {
+		t.Fatalf("want one error, got %#v", entries)
+	}
+	fields := map[string]any{}
+	for i := 0; i+1 < len(entries[0].args); i += 2 {
+		fields[entries[0].args[i].(string)] = entries[0].args[i+1]
+	}
+	for key, want := range map[string]any{"record_id": int64(224), "run_id": int64(172), "chunk_index": 4, "source_line_start": 10, "source_line_end": 20, "attempt": 2, "max_attempts": 2, "model_name": "actual-model", "prompt_name": "prompt-test.md"} {
+		if fields[key] != want {
+			t.Errorf("%s=%v, want %v", key, fields[key], want)
 		}
 	}
-	if len(failures) != 2 {
-		t.Fatalf("failed-attempt diagnostics = %d, want 2: %#v", len(failures), logger.Warnings())
+	var history []struct {
+		Attempt int    `json:"attempt"`
+		Raw     string `json:"raw_response"`
+		Stage   string `json:"failure_stage"`
 	}
-	for i, entry := range failures {
-		fields := make(map[string]any)
-		for j := 0; j+1 < len(entry.args); j += 2 {
-			fields[entry.args[j].(string)] = entry.args[j+1]
+	if err := json.Unmarshal([]byte(fields["failure_history"].(string)), &history); err != nil {
+		t.Fatal(err)
+	}
+	if len(history) != 2 {
+		t.Fatalf("history=%#v", history)
+	}
+	for i, failure := range history {
+		if failure.Attempt != i+1 || failure.Raw != responses[i] {
+			t.Errorf("lost failure: %#v", failure)
 		}
-		for key, want := range map[string]any{
-			"record_id": int64(224), "run_id": int64(172), "model_name": "actual-model",
-			"provider": ProviderOpenAICompatible, "profile_name": "primary-profile",
-			"prompt_name": "prompt-provisions-v8.md", "contract_name": contract.Name,
-			"attempt": i + 1, "max_attempts": 2, "raw_response": responses[i],
-			"chunk_index": 4, "source_line_start": 10, "source_line_end": 20,
-		} {
-			if fields[key] != want {
-				t.Errorf("attempt %d field %s = %#v, want %#v", i+1, key, fields[key], want)
-			}
-		}
-		if fields["error"] == nil || fields["schema_sha256"] == "" {
-			t.Errorf("missing error/schema identity: %#v", fields)
-		}
-		if diagnostic := fmt.Sprint(entry.args); strings.Contains(diagnostic, "secret-must-not-be-logged") || strings.Contains(diagnostic, "metadata-secret") {
-			t.Errorf("diagnostic exposes credentials: %s", diagnostic)
-		}
+	}
+	if history[0].Stage != "parse" || history[1].Stage != "schema_validation" {
+		t.Fatalf("lost stages: %#v", history)
+	}
+	if diagnostic := fmt.Sprint(entries); strings.Contains(diagnostic, "secret-must-not-be-logged") || strings.Contains(diagnostic, "metadata-secret") {
+		t.Fatal("credentials exposed")
 	}
 }
 
@@ -276,8 +343,8 @@ func TestExtractStructuredJSON_LogsProviderFailureWithContext(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected provider failure")
 	}
-	for _, entry := range logger.Warnings() {
-		if entry.message == "structured output attempt failed" {
+	for _, entry := range logger.Errors() {
+		if strings.Contains(entry.message, "ChenWeb#117") {
 			if !strings.Contains(fmt.Sprint(entry.args), "AllocationQuota.FreeTierOnly") {
 				t.Fatalf("provider diagnostic lacks quota error: %#v", entry)
 			}
