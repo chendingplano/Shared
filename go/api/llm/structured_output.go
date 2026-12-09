@@ -169,6 +169,12 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 		default:
 			fmt.Fprintf(&explanation, "Attempt %d failed the task's response checks: %s. ", failure.Attempt, failure.Error)
 		}
+		if contract.DescribeFailure != nil {
+			if detail := strings.TrimSpace(contract.DescribeFailure(failure.parsed)); detail != "" {
+				explanation.WriteString(detail)
+				explanation.WriteString(" ")
+			}
+		}
 		if failure.Correction != "" {
 			fmt.Fprintf(&explanation, "The software sent correction instructions to the same model before attempt %d: %s. ", failure.Attempt+1, failure.Correction)
 		}
@@ -213,9 +219,9 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 		}
 	}
 	logger := c.ensureLogger()
-	loc := "MID-20261209-27"
+	loc := "MID-20261209-33"
 	if outcome != "recovered" {
-		loc = "MID-20261209-29"
+		loc = "MID-20261209-35"
 	}
 	if jimoLogger, ok := logger.(*loggerutil.JimoLoggerImpl); ok {
 		logger = jimoLogger.WithLocation(loc)
@@ -224,9 +230,9 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 	message := strings.TrimSpace(explanation.String()) + " (ChenWeb#117)"
 	ReportCallAlert(ctx, func() {
 		if outcome == "recovered" {
-			logger.Warn(message+" (MID-20261209-27)", fields...)
+			logger.Warn(message+" (MID-20261209-33)", fields...)
 		} else {
-			logger.Error(message+" (MID-20261209-29)", fields...)
+			logger.Error(message+" (MID-20261209-35)", fields...)
 		}
 	})
 }

@@ -113,6 +113,7 @@ func TestExtractStructuredJSON_AlertsOnlyAfterRetryOutcome(t *testing.T) {
 			client := &OpenAIJSONClient{BaseURL: srv.URL, HTTPClient: srv.Client(), ModelName: "test-model", logger: logger}
 			contract := testTopicContract()
 			contract.MaxRetries = len(tc.responses) - 1
+			contract.DescribeFailure = func(map[string]any) string { return "Task-specific field explanation." }
 			_, err := client.ExtractStructuredJSON(context.Background(), JSONExtractionInput{PromptText: "prompt", InputText: "document", RecordID: 12, RunID: 34, PromptName: "test", CallReason: "test", CallLoc: "test", UserID: "test-user"}, contract)
 			if (err != nil) != (tc.outcome == "exhausted") {
 				t.Fatalf("unexpected error: %v", err)
@@ -126,6 +127,9 @@ func TestExtractStructuredJSON_AlertsOnlyAfterRetryOutcome(t *testing.T) {
 			}
 			if len(entries) != 1 {
 				t.Fatalf("got %d alerts, want one final outcome", len(entries))
+			}
+			if !strings.Contains(entries[0].message, "Task-specific field explanation.") {
+				t.Error("final outcome omitted task-specific failure explanation")
 			}
 			fields := map[string]any{}
 			for i := 0; i+1 < len(entries[0].args); i += 2 {
@@ -456,6 +460,7 @@ func TestExtractStructuredJSON_CapturesOneEventPerRequest(t *testing.T) {
 				client := &OpenAIJSONClient{BaseURL: srv.URL, HTTPClient: srv.Client(), ModelName: "test-model"}
 				contract := testTopicContract()
 				contract.MaxRetries = len(tc.responses) - 1
+				contract.DescribeFailure = func(map[string]any) string { return "Task-specific field explanation." }
 				contract.CheckParsed = tc.check
 				_, err := client.ExtractStructuredJSON(context.Background(), JSONExtractionInput{
 					PromptText: "prompt", InputText: "document", UserID: "test-user", PromptName: "test-prompt",

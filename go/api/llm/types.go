@@ -183,6 +183,10 @@ type StructuredOutputContract struct {
 	// answer to the accepted answer in the final alert. It must not modify
 	// either map. It is not called for parse failures or unsuccessful calls.
 	DescribeCorrection func(rejected, accepted map[string]any) string
+	// DescribeFailure adds task-specific field meanings to each rejected answer
+	// in the final outcome alert, including exhausted calls. A parse failure
+	// supplies nil. It must not modify the answer or change retry instructions.
+	DescribeFailure func(rejected map[string]any) string
 }
 
 // Validate ensures the contract has the minimum fields required to enforce a
