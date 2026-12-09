@@ -43,7 +43,13 @@ type cachedKratosSession struct {
 var (
 	sessionCacheMu sync.Mutex
 	sessionCache   = map[string]cachedKratosSession{}
+	// recentlyEvicted holds the session and identity ids evicted by id, each
+	// until the time a lookup started before the eviction has surely returned.
+	recentlyEvicted = map[string]time.Time{}
 )
+
+// evictionHold outlasts the Kratos client's request timeout.
+const evictionHold = 15 * time.Second
 
 // sessionCacheKey returns "" (not cacheable) when no credentials are present.
 func sessionCacheKey(cookie, sessionToken string) string {
@@ -92,6 +98,12 @@ func putCachedSession(key string, session *ory.Session) {
 			sessionCache = map[string]cachedKratosSession{}
 		}
 	}
+	// A lookup that was already on its way to Kratos when its session was
+	// ended must not put that session back.
+	if now.Before(recentlyEvicted[session.Id]) ||
+		(session.Identity != nil && now.Before(recentlyEvicted[session.Identity.Id])) {
+		return
+	}
 	sessionCache[key] = cachedKratosSession{session: session, expiresAt: now.Add(sessionCacheTTL)}
 }
 
@@ -131,4 +143,11 @@ func evictCachedSessionsWhere(id string, match func(*ory.Session) bool) {
 			delete(sessionCache, key)
 		}
 	}
+	now := time.Now()
+	for k, until := range recentlyEvicted {
+		if now.After(until) {
+			delete(recentlyEvicted, k)
+		}
+	}
+	recentlyEvicted[id] = now.Add(evictionHold)
 }
