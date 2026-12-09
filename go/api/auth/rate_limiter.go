@@ -4,6 +4,7 @@ package auth
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -162,8 +163,12 @@ var (
 	// each send costs money via Aliyun and the partner's reference implementation
 	// this feature is modeled on has no server-side protection against a
 	// phone number being used to trigger repeated paid sends.
-	smsRateLimiter  *RateLimiter
-	rateLimiterOnce sync.Once
+	smsRateLimiter *RateLimiter
+	// authFlowRateLimiter caps, per IP, the code-by-email steps (ask for a
+	// recovery code, submit a recovery or verification code). Loose enough for
+	// a person retyping codes, tight enough to stop guessing and mail floods.
+	authFlowRateLimiter *RateLimiter
+	rateLimiterOnce     sync.Once
 )
 
 // initRateLimiters initializes the global rate limiters
@@ -186,6 +191,12 @@ func initRateLimiters() {
 			BlockDuration:  30 * time.Minute, // lock account for 30 minutes
 			KeyFunc:        defaultKeyFunc,   // Not used for account lockout (uses email directly)
 		})
+		authFlowRateLimiter = NewRateLimiter(RateLimitConfig{
+			MaxAttempts:    20,
+			WindowDuration: 15 * time.Minute,
+			BlockDuration:  15 * time.Minute,
+			KeyFunc:        defaultKeyFunc,
+		})
 		smsRateLimiter = NewRateLimiter(RateLimitConfig{
 			MaxAttempts:    5,                // 5 codes per phone number...
 			WindowDuration: 1 * time.Hour,    // ...per hour...
@@ -203,7 +214,7 @@ func RateLimitMiddleware(rl *RateLimiter) echo.MiddlewareFunc {
 			allowed, remaining, retryAfter := rl.Allow(key)
 
 			// Set rate limit headers
-			c.Response().Header().Set("X-RateLimit-Remaining", string(rune('0'+remaining)))
+			c.Response().Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
 
 			if !allowed {
 				c.Response().Header().Set("Retry-After", retryAfter.String())
@@ -237,6 +248,26 @@ func ResetLoginRateLimit(ip string) {
 func CheckSignupRateLimit(ip string) (bool, int, time.Duration) {
 	initRateLimiters()
 	return signupRateLimiter.Allow(ip)
+}
+
+// GetSignupRateLimiter returns the per-IP signup limiter for middleware use
+func GetSignupRateLimiter() *RateLimiter {
+	initRateLimiters()
+	return signupRateLimiter
+}
+
+// GetAuthFlowRateLimiter returns the per-IP limiter for the recovery and
+// verification code steps, for middleware use
+func GetAuthFlowRateLimiter() *RateLimiter {
+	initRateLimiters()
+	return authFlowRateLimiter
+}
+
+// CheckPasswordResetRateLimit caps how many recovery emails one address can be
+// sent, whoever asks and from wherever, so nobody can flood a person's inbox.
+func CheckPasswordResetRateLimit(email string) (bool, int, time.Duration) {
+	initRateLimiters()
+	return passwordResetRateLimiter.Allow(strings.ToLower(strings.TrimSpace(email)))
 }
 
 // GetLoginRateLimiter returns the login rate limiter for middleware use
