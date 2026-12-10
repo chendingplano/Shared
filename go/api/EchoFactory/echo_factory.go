@@ -98,7 +98,7 @@ type echoContext struct {
 func NewRCAsAdmin(loc string) ApiTypes.RequestContext {
 	// This RC is used internally!
 	ctx := context.Background()
-	logger := loggerutil.CreateDefaultLogger("SHD_EFC_055")
+	logger := loggerutil.CreateDefaultLogger("MID-20261210-24")
 	ee := &echoContext{
 		call_flow:    []string{loc},
 		ctx:          ctx,
@@ -113,7 +113,7 @@ func NewRCAsAdmin(loc string) ApiTypes.RequestContext {
 
 func NewFromEcho(c echo.Context, loc string) ApiTypes.RequestContext {
 	ctx := c.Request().Context()
-	logger := loggerutil.CreateLoggerFromContext(ctx, "MID_2026111101")
+	logger := loggerutil.CreateLoggerFromContext(ctx, "MID-20261111-01")
 	ee := &echoContext{
 		c:         c,
 		call_flow: []string{loc},
@@ -243,7 +243,7 @@ func (e *echoContext) UpdatePassword(
 		err = KratosUpdatePasswordFunc(e.logger, email, plaintextPassword)
 		if err != nil {
 			error_msg := fmt.Sprintf("failed to update password in Kratos, email:%s, err:%v", email, err)
-			e.logger.Error("failed to update password in Kratos", "email", email, "error", err)
+			e.logger.Error("failed to update password in Kratos (MID-20261210-23)", "email", email, "error", err)
 
 			sysdatastores.AddActivityLog(ApiTypes.ActivityLogDef{
 				ActivityName: ApiTypes.ActivityName_Auth,
@@ -262,7 +262,7 @@ func (e *echoContext) UpdatePassword(
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(plaintextPassword), bcrypt.DefaultCost)
 	if err != nil {
 		error_msg := fmt.Sprintf("failed to hash password, email:%s, err:%v", email, err)
-		e.logger.Error("failed to hash password", "email", email, "error", err)
+		e.logger.Error("failed to hash password (MID-20261210-55)", "email", email, "error", err)
 
 		sysdatastores.AddActivityLog(ApiTypes.ActivityLogDef{
 			ActivityName: ApiTypes.ActivityName_Auth,
@@ -278,7 +278,7 @@ func (e *echoContext) UpdatePassword(
 	err = sysdatastores.UpdatePasswordByEmail(e, email, string(hashedPassword))
 	if err != nil {
 		error_msg := fmt.Sprintf("failed to update password in database, email:%s, err:%v", email, err)
-		e.logger.Error("failed to update password", "email", email, "error", err)
+		e.logger.Error("failed to update password (MID-20261210-25)", "email", email, "error", err)
 
 		sysdatastores.AddActivityLog(ApiTypes.ActivityLogDef{
 			ActivityName: ApiTypes.ActivityName_Auth,
@@ -304,7 +304,7 @@ func (e *echoContext) VerifyUserPassword(
 	// not direct bcrypt comparison. Use HandleEmailLoginKratos instead.
 	if os.Getenv("AUTH_USE_KRATOS") == "true" {
 		error_msg := "Direct password verification not supported with Kratos - use login flow (HandleEmailLoginKratos) (SHD_EFC_233)"
-		logger.Error("VerifyUserPassword called with Kratos enabled",
+		logger.Error("VerifyUserPassword called with Kratos enabled (MID-20261210-26)",
 			"email", func() string {
 				if userInfo != nil {
 					return userInfo.Email
@@ -324,7 +324,7 @@ func (e *echoContext) VerifyUserPassword(
 	}
 
 	if userInfo == nil {
-		logger.Warn("userInfo is nil")
+		logger.Warn("userInfo is nil (MID-20261210-27)")
 		return false, http.StatusNotFound, "userInfo is nil (SHD_RCE_131)"
 	}
 
@@ -344,7 +344,7 @@ func (e *echoContext) VerifyUserPassword(
 	err := bcrypt.CompareHashAndPassword([]byte(userInfo.Password), []byte(password))
 	if err != nil {
 		error_msg := fmt.Sprintf("invalid password, email:%s", userInfo.Email)
-		logger.Warn("password mismatch", "error", err, "email", userInfo.Email)
+		logger.Warn("password mismatch (MID-20261210-28)", "error", err, "email", userInfo.Email)
 
 		sysdatastores.AddActivityLog(ApiTypes.ActivityLogDef{
 			ActivityName: ApiTypes.ActivityName_Auth,
@@ -370,7 +370,7 @@ func (e *echoContext) GetUserInfoByToken(token string) (*ApiTypes.UserInfo, bool
 	// This function is only used in non-Kratos flows (e.g., portal invites with old auth).
 	// If needed with Kratos, tokens should be stored in identity metadata_public.
 	if os.Getenv("AUTH_USE_KRATOS") == "true" {
-		e.logger.Error("GetUserInfoByToken called with Kratos enabled - Tokens managed by Kratos flows",
+		e.logger.Error("GetUserInfoByToken called with Kratos enabled - Tokens managed by Kratos flows (MID-20261210-29)",
 			"token", ApiUtils.MaskToken(token))
 		return nil, false
 	}
@@ -379,12 +379,12 @@ func (e *echoContext) GetUserInfoByToken(token string) (*ApiTypes.UserInfo, bool
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			// No user found with that email
-			e.logger.Error("No user found", "token", ApiUtils.MaskToken(token))
+			e.logger.Error("No user found (MID-20261210-30)", "token", ApiUtils.MaskToken(token))
 			return user_info, false
 		}
 
 		// Real database error
-		e.logger.Error("failed to get user by token", "error", err, "token", ApiUtils.MaskToken(token))
+		e.logger.Error("failed to get user by token (MID-20261210-31)", "error", err, "token", ApiUtils.MaskToken(token))
 		return nil, false
 	}
 
@@ -398,25 +398,25 @@ func (e *echoContext) GetUserInfoByAppToken(token_name string, token string) (*A
 	}
 
 	if os.Getenv("AUTH_USE_KRATOS") != "true" {
-		e.logger.Error("GetUserInfoByAppToken is accessible with Kratos only, token_name:%s, token:%s",
+		e.logger.Error("GetUserInfoByAppToken is accessible with Kratos only, token_name:%s, token:%s (MID-20261210-32)",
 			token_name, ApiUtils.MaskToken(token))
 		return nil, false
 	}
 
 	user_infos, err := GetUserInfoByAppTokenFunc(e.logger, token_name, token)
 	if err != nil {
-		e.logger.Error("failed retrieving user info by token", "error", err,
+		e.logger.Error("failed retrieving user info by token (MID-20261210-33)", "error", err,
 			"token_name", token_name, "token", ApiUtils.MaskToken(token))
 		return nil, false
 	}
 
 	if len(user_infos) == 0 {
-		e.logger.Warn("User not found", "token_name", token_name, "token", ApiUtils.MaskToken(token))
+		e.logger.Warn("User not found (MID-20261210-34)", "token_name", token_name, "token", ApiUtils.MaskToken(token))
 		return nil, false
 	}
 
 	if len(user_infos) > 1 {
-		e.logger.Warn("Token matches multiple users", "token_name", token_name, "token", ApiUtils.MaskToken(token))
+		e.logger.Warn("Token matches multiple users (MID-20261210-35)", "token_name", token_name, "token", ApiUtils.MaskToken(token))
 	}
 	return user_infos[0], true
 }
@@ -444,24 +444,24 @@ func (e *echoContext) GetUserInfoByEmail(email string) (*ApiTypes.UserInfo, bool
 		// 4. invalid user: (status not active)
 		if errors.Is(err, sql.ErrNoRows) {
 			// No user found with that email
-			e.logger.Warn("No user found", "email", email)
+			e.logger.Warn("No user found (MID-20261210-36)", "email", email)
 			return nil, false
 		}
 
 		errorMsg := err.Error()
 		if strings.HasPrefix(errorMsg, "(SHD_0216105000)") {
 			// No user found with that email
-			e.logger.Warn("No user found", "email", email)
+			e.logger.Warn("No user found (MID-20261210-37)", "email", email)
 			return nil, false
 		}
 
 		// Real database error
-		e.logger.Error("failed get user by email", "error", err, "email", email)
+		e.logger.Error("failed get user by email (MID-20261210-38)", "error", err, "email", email)
 		return nil, false
 	}
 
 	if user_info == nil {
-		e.logger.Warn("No user found", "email", email)
+		e.logger.Warn("No user found (MID-20261210-39)", "email", email)
 		return nil, false
 	}
 
@@ -494,12 +494,12 @@ func (e *echoContext) GetUserInfoByUserID(user_id string) (*ApiTypes.UserInfo, b
 		// 4. invalid user: (status not active)
 		if errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "identity not found") {
 			// No user found (DB or Kratos)
-			e.logger.Warn("No user found", "user_id", user_id)
+			e.logger.Warn("No user found (MID-20261210-40)", "user_id", user_id)
 			return nil, false
 		}
 
 		// Real database error
-		e.logger.Error("failed get user by user id", "user_id", user_id, "error", err)
+		e.logger.Error("failed get user by user id (MID-20261210-41)", "user_id", user_id, "error", err)
 		return nil, false
 	}
 
@@ -520,7 +520,7 @@ func (e *echoContext) SaveSession(
 	// With Kratos, sessions are managed by Kratos, not our database.
 	// Kratos maintains its own session store and provides session management APIs.
 	if os.Getenv("AUTH_USE_KRATOS") == "true" {
-		e.logger.Warn("SaveSession called with Kratos enabled - sessions managed by Kratos, skipping",
+		e.logger.Warn("SaveSession called with Kratos enabled - sessions managed by Kratos, skipping (MID-20261210-42)",
 			"login_method", login_method,
 			"user_email", user_email)
 		return nil
@@ -545,7 +545,7 @@ func (e *echoContext) UpdateTokenByEmail(email string, token string) error {
 	// With Kratos, verification tokens are managed by Kratos flows, not stored in our database.
 	// Email verification is handled through Kratos verification flows.
 	if os.Getenv("AUTH_USE_KRATOS") == "true" {
-		e.logger.Warn("UpdateTokenByEmail called with Kratos enabled - tokens managed by Kratos flows",
+		e.logger.Warn("UpdateTokenByEmail called with Kratos enabled - tokens managed by Kratos flows (MID-20261210-43)",
 			"email", email)
 		// Verification tokens are managed by Kratos, not stored in our database
 		// Return error to indicate this operation is not supported with Kratos
@@ -579,7 +579,7 @@ func (e *echoContext) UpsertUser(
 	need_read bool) (*ApiTypes.UserInfo, error) {
 
 	logger := e.logger
-	logger.Trace("upsert user")
+	logger.Trace("upsert user (MID-20261210-44)")
 
 	// With Kratos, user management is different:
 	// - User creation: handled by signup flows (HandleEmailSignupKratos)
@@ -590,7 +590,7 @@ func (e *echoContext) UpsertUser(
 			"email", user_info.Email)
 
 		if plain_password != "" {
-			logger.Warn("Password cannot be set directly with Kratos - use recovery/settings flows",
+			logger.Warn("Password cannot be set directly with Kratos - use recovery/settings flows (MID-20261210-45)",
 				"email", user_info.Email)
 			// Continue without setting password
 		}
@@ -602,14 +602,14 @@ func (e *echoContext) UpsertUser(
 			user_info_found, found = e.GetUserInfoByEmail(user_info.Email)
 			if !found {
 				// User doesn't exist - creation should go through signup flows
-				logger.Error("User not found - creation should use signup flows", "email", user_info.Email)
+				logger.Error("User not found - creation should use signup flows (MID-20261210-46)", "email", user_info.Email)
 				return nil, fmt.Errorf("user creation with Kratos should use signup flows (SHD_EFC_479)")
 			}
 		} else {
 			// Without need_read, we assume user exists and we're updating
 			user_info_found, found = e.GetUserInfoByEmail(user_info.Email)
 			if !found {
-				logger.Error("User not found for update", "email", user_info.Email)
+				logger.Error("User not found for update (MID-20261210-47)", "email", user_info.Email)
 				return nil, fmt.Errorf("user not found for update (SHD_EFC_480)")
 			}
 		}
@@ -681,20 +681,20 @@ func (e *echoContext) UpsertUser(
 
 		// Perform update via Kratos
 		if KratosUpdateIdentityFunc == nil {
-			logger.Error("KratosUpdateIdentityFunc not initialized")
+			logger.Error("KratosUpdateIdentityFunc not initialized (MID-20261210-48)")
 			return nil, fmt.Errorf("Kratos functions not initialized (SHD_EFC_481)")
 		}
 
 		err := KratosUpdateIdentityFunc(logger, user_info_found.UserId, traits, metadataPublic, state)
 		if err != nil {
-			logger.Error("Failed to update user in Kratos", "email", user_info.Email, "error", err)
+			logger.Error("Failed to update user in Kratos (MID-20261210-49)", "email", user_info.Email, "error", err)
 			return nil, fmt.Errorf("failed to update user in Kratos (SHD_EFC_481): %w", err)
 		}
 
 		// Re-fetch updated user info
 		updated_user, found := e.GetUserInfoByEmail(user_info.Email)
 		if !found {
-			logger.Error("Failed to fetch updated user", "email", user_info.Email)
+			logger.Error("Failed to fetch updated user (MID-20261210-50)", "email", user_info.Email)
 			return nil, fmt.Errorf("failed to fetch updated user (SHD_EFC_482)")
 		}
 
@@ -709,7 +709,7 @@ func (e *echoContext) UpsertUser(
 		// Check if user exists
 		user_info_found, found := e.GetUserInfoByEmail(user_info.Email)
 		if !found {
-			logger.Error("user not found", "email", user_info.Email)
+			logger.Error("user not found (MID-20261210-51)", "email", user_info.Email)
 			if plain_password != "" {
 				hashedPwd, _ := bcrypt.GenerateFromPassword([]byte(plain_password), bcrypt.DefaultCost)
 				user_info.Password = string(hashedPwd)
@@ -869,7 +869,7 @@ func (e *echoContext) UpsertUser(
 		log_id := sysdatastores.NextActivityLogID()
 		error_msg := fmt.Sprintf("Failed creating user, user_name:%s, email:%s, err:%s, log_id:%d",
 			user_info.UserName, user_info.Email, err, log_id)
-		e.logger.Error("failed creating user",
+		e.logger.Error("failed creating user (MID-20261210-52)",
 			"email", user_info.Email,
 			"error", err)
 
@@ -900,7 +900,7 @@ func (e *echoContext) IsAuthenticated() *ApiTypes.UserInfo {
 
 	logger := e.logger
 	if DefaultAuthenticator == nil {
-		logger.Error("Default authenticator not set - auth middleware not initialized")
+		logger.Error("Default authenticator not set - auth middleware not initialized (MID-20261210-53)")
 		return nil
 	}
 
@@ -927,7 +927,7 @@ func (e *echoContext) IsAuthenticated() *ApiTypes.UserInfo {
 	}
 
 	if user_info == nil {
-		logger.Warn("user not logged in")
+		logger.Warn("user not logged in (MID-20261210-54)")
 	}
 
 	e.user_info = user_info

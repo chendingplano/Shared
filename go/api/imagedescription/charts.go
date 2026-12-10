@@ -32,7 +32,9 @@ func writeChartAssets(dir, markdown, locale string) (string, error) {
 			out.WriteString(lines[i])
 			continue
 		}
-		isSVG := strings.EqualFold(strings.TrimSpace(line[n:]), "svg")
+		fenceType := strings.TrimSpace(line[n:])
+		isSVG := strings.EqualFold(fenceType, "svg")
+		isDiagram := strings.EqualFold(fenceType, "diagram")
 		end := i + 1
 		for end < len(lines) {
 			closing := strings.TrimSpace(lines[end])
@@ -41,8 +43,8 @@ func writeChartAssets(dir, markdown, locale string) (string, error) {
 			}
 			end++
 		}
-		if !isSVG {
-			// Leave other fenced code intact, including SVG examples inside it.
+		if !isSVG && !isDiagram {
+			// Leave other fenced code intact, including SVG/diagram examples inside it.
 			if end < len(lines) {
 				end++
 			}
@@ -51,9 +53,17 @@ func writeChartAssets(dir, markdown, locale string) (string, error) {
 			continue
 		}
 		if end == len(lines) {
-			return "", fmt.Errorf("chart %d has an unclosed SVG fence (MID-20261202-54)", count+1)
+			return "", fmt.Errorf("chart %d has an unclosed %s fence (MID-20261202-54)", count+1, fenceType)
 		}
-		svg, err := iconlib.SanitizeSVG(strings.Join(lines[i+1:end], ""))
+		rawBody := strings.Join(lines[i+1:end], "")
+		if isDiagram {
+			rendered, err := RenderDiagramSVG(rawBody)
+			if err != nil {
+				return "", fmt.Errorf("chart %d contains invalid diagram JSON: %w (MID-20261210-62)", count+1, err)
+			}
+			rawBody = rendered
+		}
+		svg, err := iconlib.SanitizeSVG(rawBody)
 		if err != nil {
 			return "", fmt.Errorf("chart %d contains invalid SVG: %w (MID-20261202-58)", count+1, err)
 		}

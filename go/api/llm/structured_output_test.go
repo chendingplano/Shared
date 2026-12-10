@@ -340,6 +340,27 @@ func TestExtractStructuredJSON_PreservesFailureHistoryWithContext(t *testing.T) 
 	}
 }
 
+func TestExtractStructuredJSON_RecoveredWarningStartsWithOutcome(t *testing.T) {
+	srv := newStructuredOutputTestServer(t, []string{`{"topics":`, `{"topics":[{"topic_desc":"x","lines":["1-2"]}]}`})
+	defer srv.Close()
+	logger := &recordingLogger{}
+	client := &OpenAIJSONClient{BaseURL: srv.URL(), HTTPClient: srv.Client(), ModelName: "actual-model", APIKey: "k", logger: logger}
+	contract := testTopicContract()
+	contract.MaxRetries = 2
+	if _, err := client.ExtractStructuredJSON(context.Background(), JSONExtractionInput{PromptText: "prompt", InputText: "doc"}, contract); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range logger.Warnings() {
+		if strings.Contains(entry.message, "ChenWeb#117") {
+			if !strings.HasPrefix(entry.message, "SUCCEEDED ON ATTEMPT 2 OF 3") {
+				t.Fatalf("outcome not at start: %q", entry.message)
+			}
+			return
+		}
+	}
+	t.Fatal("no recovered warning")
+}
+
 func TestExtractStructuredJSON_LogsProviderFailureWithContext(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)

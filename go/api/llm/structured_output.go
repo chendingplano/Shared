@@ -157,6 +157,7 @@ type structuredOutputFailure struct {
 func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JSONExtractionInput, contract StructuredOutputContract, model string, attempts, maxAttempts int, failures []structuredOutputFailure, result *StructuredOutputResult, resultErr error) {
 	outcome := "failed"
 	var explanation strings.Builder
+	var summary string
 	fmt.Fprintf(&explanation, "Model %q did not produce an accepted answer on its first attempt. ", model)
 	for _, failure := range failures {
 		switch failure.Stage {
@@ -181,6 +182,7 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 	}
 	if resultErr == nil && result != nil {
 		outcome = "recovered"
+		summary = fmt.Sprintf("SUCCEEDED ON ATTEMPT %d OF %d: model %q failed %d earlier attempt(s), then a retry was accepted. No action is needed unless this recurs. Details: ", attempts, maxAttempts, model, len(failures))
 		fmt.Fprintf(&explanation, "Attempt %d passed the response schema and all configured checks; the answer was accepted. This is software validation, not a human accuracy review. No action is needed for this recovered call; investigate if the same failure recurs. This outcome does not establish whether the overall operation succeeded. ", attempts)
 		if contract.DescribeCorrection != nil {
 			for _, failure := range failures {
@@ -227,7 +229,7 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 		logger = jimoLogger.WithLocation(loc)
 	}
 	fields = append(fields, "call_loc", loc, "loc", loc)
-	message := strings.TrimSpace(explanation.String()) + " (ChenWeb#117)"
+	message := summary + strings.TrimSpace(explanation.String()) + " (ChenWeb#117)"
 	ReportCallAlert(ctx, func() {
 		if outcome == "recovered" {
 			logger.Warn(message+" (MID-20261209-33)", fields...)

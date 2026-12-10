@@ -3,6 +3,7 @@
 package sysdatastores
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"log/slog"
@@ -62,6 +63,19 @@ func StartAlertLogWriter(db *sql.DB) {
 	alertLogOnce.Do(func() { startAlertLogWriter(db) })
 }
 
+// InsertAlertLog writes one record to the table and returns when it is stored. The server's
+// background writer calls it for every WARN/ERROR; a short-lived process, which would lose
+// records still queued when it exits, can install a sink that calls it directly. It must
+// not log through a JimoLogger.
+func InsertAlertLog(ctx context.Context, db *sql.DB, r loggerutil.AlertRecord) error {
+	attrs, _ := json.Marshal(r.Attrs)
+	_, err := db.ExecContext(ctx, `INSERT INTO `+AlertLogTableName+
+		` (level, message, req_id, loc, call_flow, attrs, created_at)
+		  VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		r.Level, r.Message, r.ReqID, r.Loc, r.CallFlow, attrs, r.Time)
+	return err
+}
+
 // startAlertLogWriter installs the sink. Inserts happen on one background
 // goroutine; if the buffer is full the record is dropped rather than blocking
 // the caller. Failures go to slog directly — never through JimoLogger, which
@@ -70,12 +84,7 @@ func startAlertLogWriter(db *sql.DB) {
 	ch := make(chan loggerutil.AlertRecord, 1024)
 	go func() {
 		for r := range ch {
-			attrs, _ := json.Marshal(r.Attrs)
-			_, err := db.Exec(`INSERT INTO `+AlertLogTableName+
-				` (level, message, req_id, loc, call_flow, attrs, created_at)
-				  VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-				r.Level, r.Message, r.ReqID, r.Loc, r.CallFlow, attrs, r.Time)
-			if err != nil {
+			if err := InsertAlertLog(context.Background(), db, r); err != nil {
 				slog.Warn("alert log insert failed (SHD_ALT_062)", "error", err)
 			}
 		}
