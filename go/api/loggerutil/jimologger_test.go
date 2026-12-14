@@ -20,10 +20,26 @@ func TestCreateLoggerFromContextUsesRequestID(t *testing.T) {
 	}
 }
 
-func TestShouldUseJSONLoggerFromEnv(t *testing.T) {
-	t.Setenv("JIMO_LOG_FORMAT", "json")
+func TestUseJSONFileFormatFromEnv(t *testing.T) {
+	defer logFileFormat.Store(formatUnknown)
 
-	if !shouldUseJSONLogger() {
-		t.Fatalf("expected JIMO_LOG_FORMAT=json to enable JSON logger")
+	logFileFormat.Store(formatUnknown)
+	t.Setenv("JIMO_LOG_FORMAT", "")
+	if useJSONFileFormat() {
+		t.Fatalf("unset JIMO_LOG_FORMAT should mean text")
+	}
+	if logFileFormat.Load() != formatUnknown {
+		t.Fatalf("unset JIMO_LOG_FORMAT should leave the format undecided")
+	}
+
+	t.Setenv("JIMO_LOG_FORMAT", "json")
+	if !useJSONFileFormat() {
+		t.Fatalf("expected JIMO_LOG_FORMAT=json to enable JSON")
+	}
+
+	// Once decided, the format stays fixed for the process.
+	t.Setenv("JIMO_LOG_FORMAT", "text")
+	if !useJSONFileFormat() {
+		t.Fatalf("format changed after it was decided")
 	}
 }

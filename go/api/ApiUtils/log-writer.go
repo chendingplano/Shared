@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	ljack "gopkg.in/natefinch/lumberjack.v2"
@@ -34,18 +35,65 @@ type FileLogWriterStruct struct {
 
 var (
 	fileLogWriter *FileLogWriterStruct
-	fileLogOnce   sync.Once
 	FileLogOutput io.Writer // combined stdout + file writer
 	FileWriter    io.Writer // file writer only
+
+	// File logging is set up at most once, but only once LOG_FILE_DIR is known.
+	// Package-level loggers call InitFileLogging during package init, before a
+	// program's main() has loaded its .env file. If LOG_FILE_DIR is still empty
+	// then, setup is left open and retried on later calls instead of settling
+	// on stdout for the life of the process.
+	fileLogMu        sync.Mutex
+	fileLogDone      atomic.Bool
+	fileLogErr       error
+	fileLogWarned    bool
+	fileWriterAtomic atomic.Value // holds fileWriterBox
 )
 
+type fileWriterBox struct{ w io.Writer }
+
+// CurrentFileWriter returns the log file writer, or nil when file logging is
+// not (yet) set up. Safe for concurrent use, unlike reading FileWriter.
+func CurrentFileWriter() io.Writer {
+	if b, ok := fileWriterAtomic.Load().(fileWriterBox); ok {
+		return b.w
+	}
+	return nil
+}
+
 // InitFileLogging initializes file writer (FileLogOutput).
-// logDir: directory for log files (will be created if doesn't exist)
-// maxSizeMB: max size per log file in megabytes
-// numFiles: number of rotating log files (log_00, log_01, ...)
+// Settings come from env: FILE_LOGGER, LOG_FILE_DIR, MAX_AGE_IN_DAYS,
+// MAX_SIZE_IN_MB and NUM_LOG_FILES. It is cheap to call repeatedly: once
+// setup has finished, later calls return immediately. While LOG_FILE_DIR is
+// unset, setup stays pending and each call checks the variable again.
 func InitFileLogging(loc string) error {
-	var initErr error
-	fileLogOnce.Do(func() {
+	if fileLogDone.Load() {
+		return fileLogErr
+	}
+	fileLogMu.Lock()
+	defer fileLogMu.Unlock()
+	if fileLogDone.Load() {
+		return fileLogErr
+	}
+	pending := false
+	func() {
+		var initErr error
+		defer func() {
+			if pending {
+				return
+			}
+			fileLogErr = initErr
+			if FileWriter != nil {
+				fileWriterAtomic.Store(fileWriterBox{w: FileWriter})
+			}
+			fileLogDone.Store(true)
+		}()
+		// Stay quiet on retries while LOG_FILE_DIR is still unset.
+		if fileLogWarned && os.Getenv("LOG_FILE_DIR") == "" &&
+			os.Getenv("FILE_LOGGER") != "nofilelogger" {
+			pending = true
+			return
+		}
 		slog.Info("InitFileLogging (SHD_JLG_078)", "loc", loc)
 		LoadLibConfig(loc)
 
@@ -70,8 +118,12 @@ func InitFileLogging(loc string) error {
 
 		logFileDir := os.Getenv("LOG_FILE_DIR")
 		if len(logFileDir) == 0 {
-			slog.Error("LOG_FILE_DIR environment variable not set. Default to stdio only (SHD_LWT_060)")
+			// Not final: a later call (after .env is loaded) may find it set.
+			slog.Warn("LOG_FILE_DIR not set yet; logging to stdio until it is set (MID-20261214-22)",
+				"loc", "MID-20261214-22")
+			fileLogWarned = true
 			FileLogOutput = os.Stdout
+			pending = true
 			return
 		}
 
@@ -205,8 +257,8 @@ func InitFileLogging(loc string) error {
 			"num_files", numFiles,
 			"max_age", maxAge)
 		FileLogOutput = io.MultiWriter(os.Stdout, FileWriter)
-	})
-	return initErr
+	}()
+	return fileLogErr
 }
 
 // findCurrentLogFile finds the most recently modified log file and sets currentIndex

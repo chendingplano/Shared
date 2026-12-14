@@ -148,6 +148,14 @@ PG_PASSWORD="plano4628"
 SHARED_LIB_CONFIG_DIR="$HOME/Workspace/shared/libconfig.toml"
 ```
 
+`LOG_FILE_DIR` and `JIMO_LOG_FORMAT` may also come from a `.env` file that the
+program loads in `main()`. Loggers created before that point log to stdout only, and
+switch to the log file, in the format `JIMO_LOG_FORMAT` names, with their first
+message after the variables are set. The first value of `JIMO_LOG_FORMAT` seen
+fixes the format for the rest of the run. For a systemd service, prefer
+`EnvironmentFile=<path to .env>` in the unit, so the variables are set before the
+program starts.
+
 ### 3. Ory Kratos Configuration
 
 **File: `Ory/kratos/kratos.yml`** (key sections for development):

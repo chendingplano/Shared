@@ -17,7 +17,6 @@ import (
 
 	"github.com/Marlliton/slogpretty"
 	"github.com/chendingplano/shared/go/api/ApiTypes"
-	"github.com/chendingplano/shared/go/api/ApiUtils"
 	"github.com/lmittmann/tint"
 )
 
@@ -38,13 +37,12 @@ const (
 	LogHandlerTypeTint
 )
 
-// Singleton logger instances - created once and reused
+// Singleton logger instance - created once and reused. Its file handler picks
+// text or JSON per record (see formatSwitchHandler), so loggers created before
+// a program loads its .env file still follow JIMO_LOG_FORMAT.
 var (
-	devLogger  *slog.Logger
-	jsonLogger *slog.Logger
-
-	devOnce  sync.Once
-	jsonOnce sync.Once
+	sharedLogger *slog.Logger
+	sharedOnce   sync.Once
 
 	stdioOutputEnabled atomic.Bool
 )
@@ -63,11 +61,6 @@ func readStdioFlagFromEnv() bool {
 	default:
 		return true
 	}
-}
-
-func shouldUseJSONLogger() bool {
-	raw := strings.TrimSpace(strings.ToLower(os.Getenv("JIMO_LOG_FORMAT")))
-	return raw == "json"
 }
 
 // SetStdioOutputEnabled toggles whether JimoLogger writes to stdio handlers.
@@ -168,67 +161,36 @@ func createLogger(
 		reqID:      generateRequestID("e")}
 }
 
-func newDevLogger(consoleHandler slog.Handler) *slog.Logger {
-	ApiUtils.InitFileLogging("SHD_JLG_118")
-	fileWriter := ApiUtils.FileWriter
-
-	handlers := make([]slog.Handler, 0, 2)
-	if consoleHandler != nil {
-		handlers = append(handlers, consoleHandler)
-	}
-
-	if fileWriter != nil {
-		// file -> text, no color
-		slog.Info("newDevLogger with file writer (SHD_JLG_129)")
-		fileHandler := slog.NewTextHandler(fileWriter, &slog.HandlerOptions{
-			Level:     slog.LevelDebug,
-			AddSource: false,
-			ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
-				if a.Key == slog.TimeKey {
-					return slog.String("time", a.Value.Time().Format("2006-01-02 15:04:05"))
-				}
-				return a
-			},
+// newLogger returns console output plus the log file, written as JSON when
+// JIMO_LOG_FORMAT=json and as text otherwise. The file is attached on first use
+// (see lazyFileHandler).
+func newLogger(consoleHandler slog.Handler) *slog.Logger {
+	textFile := newLazyFileHandler("SHD_JLG_118", slog.LevelDebug,
+		func(w io.Writer) slog.Handler {
+			return slog.NewTextHandler(w, &slog.HandlerOptions{
+				Level:     slog.LevelDebug,
+				AddSource: false,
+				ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+					if a.Key == slog.TimeKey {
+						return slog.String("time", a.Value.Time().Format("2006-01-02 15:04:05"))
+					}
+					return a
+				},
+			})
 		})
-		handlers = append(handlers, fileHandler)
-	} else {
-		slog.Info("newDevLogger with no file writer (SHD_JLG_124)")
-	}
-
-	if len(handlers) == 0 {
-		return slog.New(slog.NewTextHandler(io.Discard, nil))
-	}
-	if len(handlers) == 1 {
-		return slog.New(handlers[0])
-	}
-
-	return slog.New(MultiHandler{handlers: handlers})
-}
-
-func newJSONLogger(consoleHandler slog.Handler) *slog.Logger {
-	ApiUtils.InitFileLogging("SHD_JLG_141")
-	fileWriter := ApiUtils.FileWriter
-
-	handlers := make([]slog.Handler, 0, 2)
-	if consoleHandler != nil {
-		handlers = append(handlers, consoleHandler)
-	}
-
-	if fileWriter != nil {
-		fileHandler := slog.NewJSONHandler(fileWriter, &slog.HandlerOptions{
-			Level:     slog.LevelInfo,
-			AddSource: true,
+	jsonFile := newLazyFileHandler("SHD_JLG_141", slog.LevelInfo,
+		func(w io.Writer) slog.Handler {
+			return slog.NewJSONHandler(w, &slog.HandlerOptions{
+				Level:     slog.LevelInfo,
+				AddSource: true,
+			})
 		})
-		handlers = append(handlers, fileHandler)
-	}
+	fileHandler := formatSwitchHandler{text: textFile, json: jsonFile}
 
-	if len(handlers) == 0 {
-		return slog.New(slog.NewTextHandler(io.Discard, nil))
+	if consoleHandler == nil {
+		return slog.New(fileHandler)
 	}
-	if len(handlers) == 1 {
-		return slog.New(handlers[0])
-	}
-	return slog.New(MultiHandler{handlers: handlers})
+	return slog.New(MultiHandler{handlers: []slog.Handler{consoleHandler, fileHandler}})
 }
 
 func getConsoleHandler(handlerType LogFormat, loc string) slog.Handler {
@@ -270,20 +232,10 @@ func getConsoleHandler(handlerType LogFormat, loc string) slog.Handler {
 }
 
 func getLogger(handlerType LogFormat) *slog.Logger {
-	is_json := shouldUseJSONLogger()
-	if is_json {
-		jsonOnce.Do(func() {
-			consoleHandler := getConsoleHandler(handlerType, "SHD_JLG_250")
-			jsonLogger = newJSONLogger(consoleHandler)
-		})
-		return jsonLogger
-	}
-
-	devOnce.Do(func() {
-		consoleHandler := getConsoleHandler(handlerType, "SHD_JLG_259")
-		devLogger = newDevLogger(consoleHandler)
+	sharedOnce.Do(func() {
+		sharedLogger = newLogger(getConsoleHandler(handlerType, "SHD_JLG_259"))
 	})
-	return devLogger
+	return sharedLogger
 }
 
 // Debug logs a debug-level message for happy-path diagnostics that are too noisy for Info
