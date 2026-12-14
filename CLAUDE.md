@@ -965,3 +965,15 @@ ApiTypes.PG_DB_Project = initPostgresConnection()
 - **Tax Project** - `tax/CLAUDE.md` for the primary application using this library
 - **Go Module Docs** - Run `go doc` in `shared/go` for package documentation
 - **Svelte Store Docs** - See `shared/svelte/src/lib/stores/Doc-*.md` for detailed guides
+
+## Human-readable LLM response diagnostics
+
+When reporting validation errors or corrections for compact LLM responses, include
+both the shorthand and its full meaning: `r (relationship)`, `o (obligation)`,
+`t (product type)`, and `p (permitted)` for an obligation value. Use the meaning
+from that response contract; the same shorthand may mean different things in
+another contract or nested object. Explain allowed compact values as well.
+Keep the compact JSON keys sent to and returned by the model unchanged.
+Recovered structured-output alerts begin with `AlertID: subsequent attempts succeeded`.
+Say “The software sent correction instructions” without repeating the instructions
+or validation explanation; retain the complete instructions in diagnostic attributes.

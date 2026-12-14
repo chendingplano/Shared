@@ -89,6 +89,8 @@ func TestExtractStructuredJSON_AlertsOnlyAfterRetryOutcome(t *testing.T) {
 	}{
 		{"immediate success", []string{valid}, ""},
 		{"corrected", []string{`{"topics":`, valid}, "recovered"},
+		{"schema corrected", []string{`{"topics":[{"lines":["1"]}]}`, valid}, "recovered"},
+		{"check corrected", []string{`{"topics":[{"topic_desc":"reject","lines":["1"]}]}`, valid}, "recovered"},
 		{"exhausted", []string{`{"topics":`, `{"topics":`}, "exhausted"},
 		{"two corrections", []string{`{"topics":`, `{"topics":`, valid}, "recovered"},
 	} {
@@ -114,6 +116,12 @@ func TestExtractStructuredJSON_AlertsOnlyAfterRetryOutcome(t *testing.T) {
 			contract := testTopicContract()
 			contract.MaxRetries = len(tc.responses) - 1
 			contract.DescribeFailure = func(map[string]any) string { return "Task-specific field explanation." }
+			contract.CheckParsed = func(parsed map[string]any) error {
+				if parsed["topics"].([]any)[0].(map[string]any)["topic_desc"] == "reject" {
+					return errors.New("use the supported topic description")
+				}
+				return nil
+			}
 			_, err := client.ExtractStructuredJSON(context.Background(), JSONExtractionInput{PromptText: "prompt", InputText: "document", RecordID: 12, RunID: 34, PromptName: "test", CallReason: "test", CallLoc: "test", UserID: "test-user"}, contract)
 			if (err != nil) != (tc.outcome == "exhausted") {
 				t.Fatalf("unexpected error: %v", err)
@@ -146,6 +154,12 @@ func TestExtractStructuredJSON_AlertsOnlyAfterRetryOutcome(t *testing.T) {
 			}
 			if !strings.Contains(fmt.Sprint(fields["failure_history"]), "Retry instructions:") {
 				t.Fatalf("correction history missing: %#v", fields)
+			}
+			if tc.outcome == "recovered" && !strings.HasPrefix(entries[0].message, "AlertID: subsequent attempts succeeded. ") {
+				t.Errorf("recovered outcome not at start: %s", entries[0].message)
+			}
+			if tc.outcome != "recovered" && strings.HasPrefix(entries[0].message, "AlertID: subsequent attempts succeeded") {
+				t.Errorf("failed call marked as recovered: %s", entries[0].message)
 			}
 			if tc.outcome == "recovered" && fields["accepted_response"] != valid {
 				t.Fatalf("accepted response missing: %#v", fields)
@@ -485,6 +499,12 @@ func TestExtractStructuredJSON_CapturesOneEventPerRequest(t *testing.T) {
 				contract := testTopicContract()
 				contract.MaxRetries = len(tc.responses) - 1
 				contract.DescribeFailure = func(map[string]any) string { return "Task-specific field explanation." }
+				contract.CheckParsed = func(parsed map[string]any) error {
+					if parsed["topics"].([]any)[0].(map[string]any)["topic_desc"] == "reject" {
+						return errors.New("use the supported topic description")
+					}
+					return nil
+				}
 				contract.CheckParsed = tc.check
 				_, err := client.ExtractStructuredJSON(context.Background(), JSONExtractionInput{
 					PromptText: "prompt", InputText: "document", UserID: "test-user", PromptName: "test-prompt",
