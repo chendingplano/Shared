@@ -1,6 +1,9 @@
 package llm
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestRepairLLMJSONMissingCitationArrayOpen(t *testing.T) {
 	input := `{"v":2,"p":[{"n":"example","s":1156],"o":"m"},{"n":"other","s":[2]}]}`
@@ -277,5 +280,37 @@ func TestRepairMixedBrokenAndBareRowCitations(t *testing.T) {
 	got, ok := RepairLLMJSON(input)
 	if !ok || got != want {
 		t.Fatalf("RepairLLMJSON = %q, %t; want %q", got, ok, want)
+	}
+}
+
+// A model closed a text value with a single quote, leaving a raw line break
+// inside the value (ChenWeb#147). Made-up example with the production shape.
+func TestRepairLLMJSONSingleQuoteClosesValue(t *testing.T) {
+	raw := "{\n  \"objects\": [\n    {\n      \"local_id\": \"obj_9\",\n      \"name\": \"Watermark',\n      \"object_type\": \"text_label\",\n      \"description\": \"Label with the text 't mm' under the rail.\"\n    },\n    {\n      \"local_id\": \"obj_10\",\n      \"name\": \"Arrow'\n    }\n  ]\n}"
+	got, ok := RepairLLMJSON(raw)
+	if !ok {
+		t.Fatal("expected repaired JSON")
+	}
+	var payload struct {
+		Objects []struct {
+			Name        string `json:"name"`
+			ObjectType  string `json:"object_type"`
+			Description string `json:"description"`
+		} `json:"objects"`
+	}
+	if err := json.Unmarshal([]byte(got), &payload); err != nil {
+		t.Fatalf("repaired JSON does not decode: %v\n%s", err, got)
+	}
+	if len(payload.Objects) != 2 || payload.Objects[0].Name != "Watermark" || payload.Objects[0].ObjectType != "text_label" ||
+		payload.Objects[0].Description != "Label with the text 't mm' under the rail." || payload.Objects[1].Name != "Arrow" {
+		t.Fatalf("unexpected repair: %+v", payload.Objects)
+	}
+}
+
+// A single quote before a closing double quote is ordinary text.
+func TestRepairLLMJSONKeepsQuotedTextEndingInSingleQuote(t *testing.T) {
+	raw := "{\"a\": \"he said 'hi'\",\n \"b\": \"x\"}"
+	if got, ok := RepairLLMJSON(raw); !ok || got != raw {
+		t.Fatalf("valid JSON changed: %q %v", got, ok)
 	}
 }

@@ -120,6 +120,10 @@ func unescapeStructuralQuotes(s string) (string, bool) {
 	return s, false
 }
 
+// singleQuoteCloser matches what follows a ' that closes a value: an optional
+// , } or ] and then the end of the line.
+var singleQuoteCloser = regexp.MustCompile(`^[,}\]]?[ \t]*\r?\n`)
+
 func repairJSONStringSyntax(s string) (string, bool) {
 	if strings.TrimSpace(s) == "" {
 		return "", false
@@ -174,6 +178,15 @@ func repairJSONStringSyntax(s string) (string, bool) {
 				b.WriteByte('"')
 				changed = true
 				continue
+			case '\'':
+				// A value closed with ' leaves a raw line break inside the
+				// string, which valid JSON never has (ChenWeb#147).
+				if singleQuoteCloser.MatchString(s[i+1:]) {
+					b.WriteByte('"')
+					inString = false
+					changed = true
+					continue
+				}
 			}
 			b.WriteByte(c)
 			continue
