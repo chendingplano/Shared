@@ -229,6 +229,35 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 		fmt.Fprintf(&explanation, "The call stopped after %d of %d allowed attempts: %v. No answer was accepted. Inspect the final error and restore provider access or caller availability before retrying the affected operation.", attempts, maxAttempts, resultErr)
 	}
 	last := failures[len(failures)-1]
+	if outcome != "recovered" && last.Stage == "provider" {
+		// HTTP error bodies are retained in diagnostic attributes. Surface only
+		// the provider's message and the outcome in the alert itself.
+		if _, detail, ok := strings.Cut(last.Error, "openai request failed with status "); ok {
+			status, rest, _ := strings.Cut(detail, ", model=")
+			_, body, _ := strings.Cut(rest, ": ")
+			body = strings.TrimSpace(body)
+			var response struct {
+				Error struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			message := "The provider response contained no error message"
+			if json.Unmarshal([]byte(body), &response) == nil && strings.TrimSpace(response.Error.Message) != "" {
+				message = strings.TrimSpace(response.Error.Message)
+			} else if body != "" && !json.Valid([]byte(body)) {
+				message = body
+			}
+			message = strings.Join(strings.Fields(message), " ")
+			if runes := []rune(message); len(runes) > 400 {
+				message = string(runes[:400]) + "…"
+			}
+			explanation.Reset()
+			fmt.Fprintf(&explanation, "%s. The provider request failed with HTTP %s on attempt %d; no answer was accepted.", strings.TrimRight(message, ". "), status, attempts)
+			if last.EventID != "" {
+				fmt.Fprintf(&explanation, " Usage event: %s.", last.EventID)
+			}
+		}
+	}
 	history, _ := json.Marshal(failures)
 	fields := []any{
 		"record_id", in.RecordID, "run_id", in.RunID,

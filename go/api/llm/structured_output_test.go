@@ -716,3 +716,42 @@ func TestRecoveredMessageUsesConcreteCauseWithoutBoilerplate(t *testing.T) {
 		}
 	}
 }
+
+func TestStructuredProviderAlertStartsWithResponseMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status       int
+		body, prefix string
+	}{
+		{"busy", 503, `{"error":{"message":"Service is too busy. Try later.","type":"service_unavailable_error"}}`, "Service is too busy. Try later. The provider request failed with HTTP 503"},
+		{"internal", 500, `{"error":{"message":"Internal Server Error"}}`, "Internal Server Error. The provider request failed with HTTP 500"},
+		{"empty", 522, ``, "The provider response contained no error message. The provider request failed with HTTP 522"},
+		{"no message", 403, `{"error":{"code":"quota"}}`, "The provider response contained no error message. The provider request failed with HTTP 403"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			logger := &recordingLogger{}
+			client := &OpenAIJSONClient{BaseURL: srv.URL, APIKey: "test-key", ModelName: "test-model", HTTPClient: srv.Client(), logger: logger}
+			_, err := client.ExtractStructuredJSON(context.Background(), JSONExtractionInput{PromptText: "prompt"}, testTopicContract())
+			if err == nil {
+				t.Fatal("expected provider error")
+			}
+			for _, entry := range logger.Errors() {
+				if strings.Contains(entry.message, "ChenWeb#117") {
+					if !strings.HasPrefix(entry.message, tc.prefix) {
+						t.Fatalf("alert = %q; want prefix %q", entry.message, tc.prefix)
+					}
+					if !strings.Contains(fmt.Sprint(entry.args), tc.body) {
+						t.Fatalf("provider diagnostics missing: %#v", entry.args)
+					}
+					return
+				}
+			}
+			t.Fatal("missing provider alert")
+		})
+	}
+}
