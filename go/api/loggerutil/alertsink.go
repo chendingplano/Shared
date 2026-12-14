@@ -1,10 +1,66 @@
 package loggerutil
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"time"
 )
+
+// Usage IDs stay in attributes for filtering and also appear in the message
+// operators read. Workflow event_id values are not usage event IDs.
+func withLLMUsageEventIDs(message string, args []any) string {
+	var ids []string
+	explicit := false
+	seen := make(map[string]bool)
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && id != "<nil>" && !seen[id] && !strings.Contains(message, id) {
+			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
+	for i := 0; i+1 < len(args); i += 2 {
+		key, value := fmt.Sprint(args[i]), args[i+1]
+		switch key {
+		case "event_id", "accepted_event_id":
+			if id := fmt.Sprint(value); strings.HasPrefix(id, "llm-") {
+				add(id)
+			}
+		case "llm_usage_event_id", "usage_event_id":
+			explicit = true
+			add(fmt.Sprint(value))
+		case "llm_usage_event_ids", "usage_event_ids":
+			if values, ok := value.([]string); ok {
+				for _, id := range values {
+					add(id)
+				}
+			}
+		case "failure_history":
+			var history []struct {
+				EventID string `json:"event_id"`
+			}
+			if json.Unmarshal([]byte(fmt.Sprint(value)), &history) == nil {
+				for _, failure := range history {
+					add(failure.EventID)
+				}
+			}
+		}
+	}
+	if len(ids) == 0 && (!explicit || strings.Contains(message, "public.llm_usage_event")) {
+		return message
+	}
+	detail := " public.llm_usage_event IDs: " + strings.Join(ids, ", ") + "."
+	if len(ids) == 0 {
+		detail = " public.llm_usage_event ID: unavailable (no usage row was saved)."
+	}
+	// Keep the call site's message location at the end.
+	if pos := strings.LastIndex(message, " (MID-"); pos >= 0 && strings.HasSuffix(message, ")") {
+		return message[:pos] + detail + message[pos:]
+	}
+	return message + detail
+}
 
 // AlertRecord is a WARN or ERROR event emitted by a JimoLogger.
 type AlertRecord struct {

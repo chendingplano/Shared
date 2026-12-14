@@ -306,6 +306,7 @@ func (l *JimoLoggerImpl) Info(message string, args ...any) {
 
 // Warn logs a warning message with context, location, and additional key-value pairs
 func (l *JimoLoggerImpl) Warn(message string, args ...any) {
+	message = withLLMUsageEventIDs(message, args)
 	call_flow := GetCallStack(10, true)
 	msg := fmt.Sprintf("[req=%s] %s%s", l.reqID, message, call_flow)
 	l.logger.Warn(msg, args...)
@@ -314,6 +315,7 @@ func (l *JimoLoggerImpl) Warn(message string, args ...any) {
 
 // Error logs an error message with context, location, and additional key-value pairs
 func (l *JimoLoggerImpl) Error(message string, args ...any) {
+	message = withLLMUsageEventIDs(message, args)
 	call_flow := GetCallStack(10, true)
 	msg := fmt.Sprintf("[req=%s] %s%s", l.reqID, message, call_flow)
 	l.logger.Error(msg, args...)

@@ -231,7 +231,9 @@ func (c *openaiClient) newHTTPRequest(ctx context.Context, payload []byte) (*htt
 	return r, nil
 }
 
-func (c *openaiClient) Complete(ctx context.Context, req Request) (*Response, error) {
+func (c *openaiClient) Complete(ctx context.Context, req Request) (answer *Response, resultErr error) {
+	ctx, annotateUsageError := withUsageEventErrors(ctx)
+	defer func() { resultErr = annotateUsageError(resultErr) }()
 	startedAt := time.Now().UTC()
 	payload, err := c.buildBody(req, false)
 	if err != nil {
@@ -394,7 +396,9 @@ func (c *openaiClient) Complete(ctx context.Context, req Request) (*Response, er
 	return out, nil
 }
 
-func (c *openaiClient) Stream(ctx context.Context, req Request, on StreamHandler) error {
+func (c *openaiClient) Stream(ctx context.Context, req Request, on StreamHandler) (resultErr error) {
+	ctx, annotateUsageError := withUsageEventErrors(ctx)
+	defer func() { resultErr = annotateUsageError(resultErr) }()
 	startedAt := time.Now().UTC()
 	payload, err := c.buildBody(req, true)
 	if err != nil {

@@ -67,6 +67,8 @@ func NewImageClient(baseURL, apiKey string, client *http.Client) *ImageClient {
 }
 
 func (c *ImageClient) Generate(ctx context.Context, in ImageRequest) (out ImageResponse, err error) {
+	ctx, annotateUsageError := withUsageEventErrors(ctx)
+	defer func() { err = annotateUsageError(err) }()
 	in.Capture = imageRequestCapture(ctx, in.Capture)
 	started := time.Now()
 	rawIn, _ := json.Marshal(map[string]any{"model": in.Model, "prompt": in.Prompt, "n": 1})

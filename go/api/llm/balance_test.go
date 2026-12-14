@@ -66,7 +66,7 @@ func TestDeepSeekBalanceClientCapturesEveryOutcome(t *testing.T) {
 			if record.RequestStartedAt.IsZero() || record.RequestFinishedAt.Before(record.RequestStartedAt) || string(record.OutputBody) != tc.body {
 				t.Fatalf("missing timing or raw response: %+v", record)
 			}
-			if tc.wantError && (record.ErrorMessage != err.Error() || record.RawResponse != tc.body) {
+			if tc.wantError && (!strings.Contains(err.Error(), record.ErrorMessage) || record.RawResponse != tc.body) {
 				t.Fatalf("missing error details: %+v", record)
 			}
 			if !tc.wantError && record.ErrorMessage != "" {

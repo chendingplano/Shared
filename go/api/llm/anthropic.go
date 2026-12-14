@@ -243,7 +243,9 @@ func anUsageToShared(u *anUsage) *Usage {
 	}
 }
 
-func (c *anthropicClient) Complete(ctx context.Context, req Request) (*Response, error) {
+func (c *anthropicClient) Complete(ctx context.Context, req Request) (answer *Response, resultErr error) {
+	ctx, annotateUsageError := withUsageEventErrors(ctx)
+	defer func() { resultErr = annotateUsageError(resultErr) }()
 	startedAt := time.Now().UTC()
 	payload, err := c.buildBody(req, false)
 	if err != nil {
@@ -399,7 +401,9 @@ func (c *anthropicClient) Complete(ctx context.Context, req Request) (*Response,
 	return out, nil
 }
 
-func (c *anthropicClient) Stream(ctx context.Context, req Request, on StreamHandler) error {
+func (c *anthropicClient) Stream(ctx context.Context, req Request, on StreamHandler) (resultErr error) {
+	ctx, annotateUsageError := withUsageEventErrors(ctx)
+	defer func() { resultErr = annotateUsageError(resultErr) }()
 	startedAt := time.Now().UTC()
 	payload, err := c.buildBody(req, true)
 	if err != nil {

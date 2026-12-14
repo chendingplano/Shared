@@ -252,7 +252,10 @@ func (c *OpenAIJSONClient) ExtractText(ctx context.Context, in JSONExtractionInp
 	if c == nil {
 		return "", errors.New("(MID_26061904) openai json client is nil")
 	}
-	content, _, err := c.extractTextWithFormat(ctx, in, false, nil)
+	content, eventID, err := c.extractTextWithFormat(ctx, in, false, nil)
+	if err != nil && eventID != "" {
+		err = fmt.Errorf("public.llm_usage_event.id: %s: %w", eventID, err)
+	}
 	return content, err
 }
 
@@ -864,7 +867,9 @@ type embeddingResponsePayload struct {
 }
 
 // Embed calls the OpenAI embeddings API and returns the embedding vector.
-func (c *OpenAIJSONClient) Embed(ctx context.Context, in EmbedInput) ([]float64, error) {
+func (c *OpenAIJSONClient) Embed(ctx context.Context, in EmbedInput) (answer []float64, resultErr error) {
+	ctx, annotateUsageError := withUsageEventErrors(ctx)
+	defer func() { resultErr = annotateUsageError(resultErr) }()
 	if c == nil {
 		return nil, errors.New("(MID_26061905) openai json client is nil")
 	}
@@ -916,7 +921,9 @@ func (c *OpenAIJSONClient) Embed(ctx context.Context, in EmbedInput) ([]float64,
 }
 
 // EmbedBatch calls the OpenAI embeddings API for multiple inputs in one request.
-func (c *OpenAIJSONClient) EmbedBatch(ctx context.Context, in EmbedBatchInput) ([][]float64, error) {
+func (c *OpenAIJSONClient) EmbedBatch(ctx context.Context, in EmbedBatchInput) (answer [][]float64, resultErr error) {
+	ctx, annotateUsageError := withUsageEventErrors(ctx)
+	defer func() { resultErr = annotateUsageError(resultErr) }()
 	if c == nil {
 		return nil, errors.New("(MID_26061906) openai json client is nil")
 	}

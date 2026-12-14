@@ -340,7 +340,9 @@ func jevEmulatedPrompt(state, instructions string, opts []jevOption) (head, tail
 }
 
 // ask runs one question and returns the probability of each option.
-func (c *jevEmulatedClient) ask(ctx context.Context, req Request, state string, images []string, instructions string, opts []jevOption) ([]float64, *Usage, error) {
+func (c *jevEmulatedClient) ask(ctx context.Context, req Request, state string, images []string, instructions string, opts []jevOption) (answer []float64, usageResult *Usage, resultErr error) {
+	ctx, annotateUsageError := withUsageEventErrors(ctx)
+	defer func() { resultErr = annotateUsageError(resultErr) }()
 	head, tail := jevEmulatedPrompt(state, instructions, opts)
 	parts := []map[string]any{{"type": "text", "text": head}}
 	for _, img := range images {

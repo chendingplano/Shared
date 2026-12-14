@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -273,7 +274,7 @@ func TestCaptureUsageRecordLogsMissingUserIDAndStillCaptures(t *testing.T) {
 	if len(errors) != 1 {
 		t.Fatalf("error count = %d, want 1", len(errors))
 	}
-	if errors[0].message != "llm usage event missing mandatory user_id" {
+	if !strings.HasPrefix(errors[0].message, "llm usage event missing mandatory user_id") {
 		t.Fatalf("error message = %q", errors[0].message)
 	}
 	fields := map[string]any{}
@@ -412,3 +413,57 @@ func TestCaptureUsageRecordDetachesSinkFromCanceledCallerContext(t *testing.T) {
 }
 
 var _ ApiTypes.JimoLogger = (*recordingLogger)(nil)
+
+func TestUsageEventErrorsStayWithInvocation(t *testing.T) {
+	root := errors.New("provider unavailable")
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, annotate := withUsageEventErrors(context.Background())
+			sink := &testUsageCaptureSink{}
+			var calls sync.WaitGroup
+			for n := 0; n < 3; n++ {
+				calls.Add(1)
+				go func() {
+					defer calls.Done()
+					captureUsageRecord(ctx, Request{UserID: "test-user", PromptName: "test", CallReason: "test", CallLoc: "test", Capture: &RequestCapture{Sink: sink}}, UsageCaptureInput{}, &recordingLogger{})
+				}()
+			}
+			calls.Wait()
+			err := annotate(root)
+			if !errors.Is(err, root) {
+				t.Errorf("lost underlying error: %v", err)
+			}
+			for _, id := range []string{"test-event-1", "test-event-2", "test-event-3"} {
+				if strings.Count(err.Error(), id) != 1 {
+					t.Errorf("missing or duplicated %s: %v", id, err)
+				}
+			}
+			if annotate(nil) != nil {
+				t.Error("successful call became an error")
+			}
+		}()
+	}
+	wg.Wait()
+	_, annotate := withUsageEventErrors(context.Background())
+	if annotate(root) != root {
+		t.Error("invented an ID for a call without a usage row")
+	}
+}
+
+func TestUsageMetadataWarningsContainSavedEventID(t *testing.T) {
+	logger := &recordingLogger{}
+	sink := &testUsageCaptureSink{}
+	id := captureUsageRecord(context.Background(), Request{Capture: &RequestCapture{Sink: sink}}, UsageCaptureInput{}, logger)
+	for _, entry := range append(logger.Warnings(), logger.Errors()...) {
+		fields := map[string]any{}
+		for i := 0; i+1 < len(entry.args); i += 2 {
+			fields[entry.args[i].(string)] = entry.args[i+1]
+		}
+		if fields["llm_usage_event_id"] != id || id == "" {
+			t.Errorf("warning omitted saved ID: %+v", entry)
+		}
+	}
+}

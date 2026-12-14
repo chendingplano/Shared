@@ -255,6 +255,9 @@ func TestOpenAICompleteCapturesUsageRecordOnProviderError(t *testing.T) {
 		t.Fatal("expected provider error")
 	}
 
+	if !strings.Contains(err.Error(), "public.llm_usage_event IDs: test-event-1") {
+		t.Errorf("caller alert would omit usage ID: %v", err)
+	}
 	records := sink.Records()
 	if len(records) != 1 {
 		t.Fatalf("captured records = %d, want 1", len(records))
@@ -482,6 +485,9 @@ func TestOpenAIStreamCapturesUsageRecordOnHandlerError(t *testing.T) {
 		t.Fatal("expected handler error")
 	}
 
+	if !strings.Contains(err.Error(), "public.llm_usage_event IDs: test-event-1") {
+		t.Errorf("caller alert would omit usage ID: %v", err)
+	}
 	records := sink.Records()
 	if len(records) != 1 {
 		t.Fatalf("captured records = %d, want 1", len(records))

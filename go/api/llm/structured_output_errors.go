@@ -39,7 +39,12 @@ type StructuredOutputError struct {
 	Raw     string
 }
 
-func (e *StructuredOutputError) Error() string {
+func (e *StructuredOutputError) Error() (message string) {
+	defer func() {
+		if e != nil && e.EventID != "" {
+			message = fmt.Sprintf("public.llm_usage_event.id: %s: %s", e.EventID, message)
+		}
+	}()
 	if e == nil {
 		return "<nil>"
 	}

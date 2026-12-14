@@ -2,7 +2,9 @@ package llm
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chendingplano/shared/go/api/ApiTypes"
@@ -11,6 +13,36 @@ import (
 // var captureLogger = slog.Default()
 
 const usageCaptureTimeout = 5 * time.Second
+
+// Keep usage IDs local to the invocation, including parallel decision requests.
+// Returned errors carry these IDs into alerts emitted by callers.
+type usageEventIDsKey struct{}
+type usageEventIDs struct {
+	mu  sync.Mutex
+	ids []string
+}
+
+func withUsageEventErrors(ctx context.Context) (context.Context, func(error) error) {
+	ids := &usageEventIDs{}
+	ctx = context.WithValue(ctx, usageEventIDsKey{}, ids)
+	return ctx, func(err error) error {
+		if err == nil {
+			return nil
+		}
+		ids.mu.Lock()
+		defer ids.mu.Unlock()
+		var missing []string
+		for _, id := range ids.ids {
+			if !strings.Contains(err.Error(), id) {
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) == 0 {
+			return err
+		}
+		return fmt.Errorf("public.llm_usage_event IDs: %s: %w", strings.Join(missing, ", "), err)
+	}
+}
 
 type UsageCaptureSink interface {
 	// Capture persists one llm_usage_event row and returns its id (empty on
@@ -180,7 +212,7 @@ func captureUsageRecord(
 	ctx context.Context,
 	req Request,
 	in UsageCaptureInput,
-	logger ApiTypes.JimoLogger) string {
+	logger ApiTypes.JimoLogger) (eventID string) {
 	in.UserID = strings.TrimSpace(in.UserID)
 	if in.RecordID == 0 {
 		in.RecordID = req.RecordID
@@ -206,24 +238,28 @@ func captureUsageRecord(
 	if in.Metadata == nil {
 		in.Metadata = req.Metadata
 	}
-	if in.PromptName == "" {
-		logger.Warn("(MID-20260710-01) llm usage event missing mandatory prompt_name",
-			promptWarningLogFields(in)...)
-	}
-	if in.CallReason == "" || in.CallLoc == "" {
-		logger.Warn("(MID-20260708-02) llm usage event missing mandatory call_reason/call_loc",
-			"provider", string(in.Provider),
-			"model", in.ModelName,
-			"call_reason", in.CallReason,
-			"call_loc", in.CallLoc)
-	}
-	if strings.TrimSpace(in.UserID) == "" {
-		logger.Error("llm usage event missing mandatory user_id",
-			"provider", string(in.Provider),
-			"model", in.ModelName,
-			"call_reason", in.CallReason,
-			"call_loc", in.CallLoc)
-	}
+	defer func() {
+		if in.PromptName == "" {
+			logger.Warn("llm usage event missing mandatory prompt_name (MID-20261214-43)",
+				append(promptWarningLogFields(in), "llm_usage_event_id", eventID)...)
+		}
+		if in.CallReason == "" || in.CallLoc == "" {
+			logger.Warn("llm usage event missing mandatory call_reason/call_loc (MID-20261214-47)",
+				"llm_usage_event_id", eventID,
+				"provider", string(in.Provider),
+				"model", in.ModelName,
+				"call_reason", in.CallReason,
+				"call_loc", in.CallLoc)
+		}
+		if strings.TrimSpace(in.UserID) == "" {
+			logger.Error("llm usage event missing mandatory user_id (MID-20261214-55)",
+				"llm_usage_event_id", eventID,
+				"provider", string(in.Provider),
+				"model", in.ModelName,
+				"call_reason", in.CallReason,
+				"call_loc", in.CallLoc)
+		}
+	}()
 	sink := DefaultUsageCaptureSink
 	if req.Capture != nil && req.Capture.Sink != nil {
 		sink = req.Capture.Sink
@@ -233,13 +269,22 @@ func captureUsageRecord(
 	}
 	captureCtx, cancel := newUsageCaptureContext(ctx)
 	defer cancel()
-	eventID, err := sink.Capture(captureCtx, NewUsageCaptureRecord(in))
+	var err error
+	eventID, err = sink.Capture(captureCtx, NewUsageCaptureRecord(in))
 	if err != nil {
-		logger.Error("llm usage capture failed (ChenWeb#12)",
+		logger.Error("llm usage capture failed (ChenWeb#12) (MID-20261214-75)",
+			"llm_usage_event_id", "",
 			"error", err,
 			"provider", string(in.Provider),
 			"model", in.ModelName,
 			"call_loc", in.CallLoc)
+	}
+	if eventID != "" && err == nil {
+		if ids, ok := ctx.Value(usageEventIDsKey{}).(*usageEventIDs); ok {
+			ids.mu.Lock()
+			ids.ids = append(ids.ids, eventID)
+			ids.mu.Unlock()
+		}
 	}
 	return eventID
 }

@@ -470,6 +470,7 @@ func TestExtractStructuredJSON_CapturesOneEventPerRequest(t *testing.T) {
 		{"schema failure", []string{`{"topics":[{"lines":["1-2"]}]}`}, nil, []bool{true}},
 		{"check failure", []string{valid}, func(map[string]any) error { return fmt.Errorf("line is absent") }, []bool{true}},
 		{"retry recovers", []string{`{"topics":`, valid}, nil, []bool{true, false}},
+		{"two retries recover", []string{`{"topics":`, `{"topics":`, valid}, nil, []bool{true, true, false}},
 		{"retry exhausted", []string{`{"topics":`, `{"topics":[{"lines":["1-2"]}]}`}, nil, []bool{true, true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -487,8 +488,9 @@ func TestExtractStructuredJSON_CapturesOneEventPerRequest(t *testing.T) {
 			}))
 			defer srv.Close()
 			sink := &testUsageCaptureSink{}
+			logger := &recordingLogger{}
 			withDefaultUsageCaptureSink(sink, func() {
-				client := &OpenAIJSONClient{BaseURL: srv.URL, HTTPClient: srv.Client(), ModelName: "test-model"}
+				client := &OpenAIJSONClient{BaseURL: srv.URL, HTTPClient: srv.Client(), ModelName: "test-model", logger: logger}
 				contract := testTopicContract()
 				contract.MaxRetries = len(tc.responses) - 1
 				contract.DescribeFailure = func(map[string]any) string { return "Task-specific field explanation." }
@@ -511,6 +513,18 @@ func TestExtractStructuredJSON_CapturesOneEventPerRequest(t *testing.T) {
 					t.Fatalf("last usage must identify the final request event: %+v", usage)
 				}
 			})
+			entries := append(logger.Warnings(), logger.Errors()...)
+			if len(tc.responses) > 1 || tc.wantFailure[0] {
+				if len(entries) != 1 {
+					t.Fatalf("got %d outcome alerts, want 1", len(entries))
+				}
+				for i := range tc.responses {
+					id := fmt.Sprintf("public.llm_usage_event.id: test-event-%d", i+1)
+					if fields := fmt.Sprint(entries[0].args); !strings.Contains(fields, fmt.Sprintf("test-event-%d", i+1)) {
+						t.Errorf("alert omitted %s: %s", id, entries[0].message)
+					}
+				}
+			}
 			records := sink.Records()
 			if requests != len(tc.responses) || len(records) != requests {
 				t.Fatalf("got %d usage events for %d requests; want %d requests and one event each", len(records), requests, len(tc.responses))
@@ -663,7 +677,7 @@ func TestExtractStructuredJSON_ProviderFailureReturnsItsEventID(t *testing.T) {
 				client := &OpenAIJSONClient{BaseURL: srv.URL, HTTPClient: srv.Client(), ModelName: "test-model"}
 				_, err := client.ExtractStructuredJSON(context.Background(), JSONExtractionInput{PromptText: "prompt", InputText: "block", UserID: "test-user", Metadata: map[string]any{"correcting_call_id": "llm-first"}}, testTopicContract())
 				var failure *StructuredOutputError
-				if !errors.As(err, &failure) || failure.EventID != "test-event-1" {
+				if !errors.As(err, &failure) || failure.EventID != "test-event-1" || !strings.Contains(err.Error(), "public.llm_usage_event.id: test-event-1") {
 					t.Fatalf("missing failed invocation event ID: %+v", err)
 				}
 			})

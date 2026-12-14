@@ -105,7 +105,8 @@ func (c *OpenAIJSONClient) ExtractStructuredJSON(
 				logger := c.ensureLogger()
 				maxOutputTokens := c.MaxOutputTokens
 				ReportCallAlert(ctx, func() {
-					logger.Error("(MID_26092202) ALARM: llm response truncated before completion; raise max_output_tokens for this model",
+					logger.Error("ALARM: llm response truncated before completion; raise max_output_tokens for this model (MID-20261214-08)",
+						"llm_usage_event_id", eventID,
 						"model_name", model,
 						"call_reason", in.CallReason,
 						"call_loc", in.CallLoc,
@@ -160,6 +161,11 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 	var correctionSummary string
 	fmt.Fprintf(&explanation, "Model %q did not produce an accepted answer on its first attempt. ", model)
 	for _, failure := range failures {
+		if failure.EventID != "" {
+			fmt.Fprintf(&explanation, "Attempt %d public.llm_usage_event.id: %s. ", failure.Attempt, failure.EventID)
+		} else {
+			fmt.Fprintf(&explanation, "Attempt %d public.llm_usage_event.id: unavailable (no usage row was saved). ", failure.Attempt)
+		}
 		switch failure.Stage {
 		case "provider":
 			fmt.Fprintf(&explanation, "Attempt %d could not complete the provider request: %s. ", failure.Attempt, failure.Error)
@@ -246,9 +252,9 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 		}
 	}
 	logger := c.ensureLogger()
-	loc := "MID-20261214-35"
+	loc := "MID-20261214-46"
 	if outcome != "recovered" {
-		loc = "MID-20261214-37"
+		loc = "MID-20261214-48"
 	}
 	if jimoLogger, ok := logger.(*loggerutil.JimoLoggerImpl); ok {
 		logger = jimoLogger.WithLocation(loc)
@@ -257,9 +263,9 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 	message := strings.TrimSpace(explanation.String()) + " (ChenWeb#117)"
 	ReportCallAlert(ctx, func() {
 		if outcome == "recovered" {
-			logger.Warn(message+" (MID-20261214-35)", fields...)
+			logger.Warn(message+" (MID-20261214-46)", fields...)
 		} else {
-			logger.Error(message+" (MID-20261214-37)", fields...)
+			logger.Error(message+" (MID-20261214-48)", fields...)
 		}
 	})
 }

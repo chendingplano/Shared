@@ -36,6 +36,8 @@ func NewDeepSeekBalanceClient(client *http.Client) *DeepSeekBalanceClient {
 // Fetch records each balance read through the same usage sink as model calls,
 // including failed reads. Balance reads consume no model tokens.
 func (c *DeepSeekBalanceClient) Fetch(ctx context.Context, baseURL, apiKey string, capture *RequestCapture) (result BalanceResult, err error) {
+	ctx, annotateUsageError := withUsageEventErrors(ctx)
+	defer func() { err = annotateUsageError(err) }()
 	started := time.Now()
 	var raw []byte
 	defer func() {
