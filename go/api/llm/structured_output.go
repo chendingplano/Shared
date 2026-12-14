@@ -177,12 +177,12 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 			}
 		}
 		if failure.Correction != "" {
-			fmt.Fprintf(&explanation, "The software sent correction instructions to the same model before attempt %d: %s. ", failure.Attempt+1, failure.Correction)
+			explanation.WriteString("The software sent correction instructions. ")
 		}
 	}
 	if resultErr == nil && result != nil {
 		outcome = "recovered"
-		summary = fmt.Sprintf("SUCCEEDED ON ATTEMPT %d OF %d: model %q failed %d earlier attempt(s), then a retry was accepted. No action is needed unless this recurs. Details: ", attempts, maxAttempts, model, len(failures))
+		summary = "AlertID: subsequent attempts succeeded. "
 		fmt.Fprintf(&explanation, "Attempt %d passed the response schema and all configured checks; the answer was accepted. This is software validation, not a human accuracy review. No action is needed for this recovered call; investigate if the same failure recurs. This outcome does not establish whether the overall operation succeeded. ", attempts)
 		if contract.DescribeCorrection != nil {
 			for _, failure := range failures {
@@ -221,9 +221,9 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 		}
 	}
 	logger := c.ensureLogger()
-	loc := "MID-20261209-33"
+	loc := "MID-20261214-35"
 	if outcome != "recovered" {
-		loc = "MID-20261209-35"
+		loc = "MID-20261214-37"
 	}
 	if jimoLogger, ok := logger.(*loggerutil.JimoLoggerImpl); ok {
 		logger = jimoLogger.WithLocation(loc)
@@ -232,9 +232,9 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 	message := summary + strings.TrimSpace(explanation.String()) + " (ChenWeb#117)"
 	ReportCallAlert(ctx, func() {
 		if outcome == "recovered" {
-			logger.Warn(message+" (MID-20261209-33)", fields...)
+			logger.Warn(message+" (MID-20261214-35)", fields...)
 		} else {
-			logger.Error(message+" (MID-20261209-35)", fields...)
+			logger.Error(message+" (MID-20261214-37)", fields...)
 		}
 	})
 }

@@ -43,7 +43,7 @@ func TestExtractStructuredJSON_AlertUsesFailureLocation(t *testing.T) {
 	if len(alerts) != 2 {
 		t.Fatalf("got %d alerts, want one outcome and one client warning", len(alerts))
 	}
-	if got := alerts[0]; got.Loc != got.Attrs["call_loc"] || !strings.HasPrefix(got.Loc, "MID-20261209-") || got.ReqID != alerts[1].ReqID {
+	if got := alerts[0]; got.Loc != got.Attrs["call_loc"] || !strings.HasPrefix(got.Loc, "MID-20261214-") || got.ReqID != alerts[1].ReqID {
 		t.Errorf("outcome lost its location or request: %#v", got)
 	}
 	if alerts[1].Loc != "client-location" {
@@ -138,8 +138,11 @@ func TestExtractStructuredJSON_AlertsOnlyAfterRetryOutcome(t *testing.T) {
 			if fields["retry_outcome"] != tc.outcome || fields["attempt"] != len(tc.responses) {
 				t.Fatalf("missing final outcome: %#v", fields)
 			}
-			if !strings.Contains(entries[0].message, "same model") || !strings.Contains(entries[0].message, "Attempt 1") {
+			if !strings.Contains(entries[0].message, "The software sent correction instructions.") || !strings.Contains(entries[0].message, "Attempt 1") {
 				t.Fatalf("alert does not explain correction: %s", entries[0].message)
+			}
+			if strings.Contains(entries[0].message, "Retry instructions:") || strings.Contains(entries[0].message, "Validation issue:") {
+				t.Errorf("alert repeated correction text: %s", entries[0].message)
 			}
 			if !strings.Contains(fmt.Sprint(fields["failure_history"]), "Retry instructions:") {
 				t.Fatalf("correction history missing: %#v", fields)
@@ -352,7 +355,7 @@ func TestExtractStructuredJSON_RecoveredWarningStartsWithOutcome(t *testing.T) {
 	}
 	for _, entry := range logger.Warnings() {
 		if strings.Contains(entry.message, "ChenWeb#117") {
-			if !strings.HasPrefix(entry.message, "SUCCEEDED ON ATTEMPT 2 OF 3") {
+			if !strings.HasPrefix(entry.message, "AlertID: subsequent attempts succeeded. ") {
 				t.Fatalf("outcome not at start: %q", entry.message)
 			}
 			return

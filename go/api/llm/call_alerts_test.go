@@ -34,7 +34,7 @@ func TestExtractJSON_DefersResponseTimeoutAlertsForFallback(t *testing.T) {
 				if strings.Contains(record.Message, "ChenWeb#117") {
 					alerts++
 					wantLoc := record.Loc
-					if !strings.HasPrefix(record.Loc, "MID-20261209-") || record.Attrs["call_loc"] != wantLoc {
+					if !strings.HasPrefix(record.Loc, "MID-20261214-") || record.Attrs["call_loc"] != wantLoc {
 						t.Errorf("provider alert location = %q, call_loc = %q, want %q for both",
 							record.Loc, record.Attrs["call_loc"], wantLoc)
 					}
