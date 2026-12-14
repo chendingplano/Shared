@@ -32,6 +32,11 @@ func RepairLLMJSON(raw string) (string, bool) {
 	// JSON either; rebuild them from their numeric tokens.
 	if rebuilt, ok := rebuildBrokenNumericArrays(raw); ok {
 		candidates = append(candidates, rebuilt)
+		// The same answer can also contain fully bare row labels. Both
+		// repairs must reach the complete response together (ChenWeb#87).
+		if quoted, ok := quoteBareSpanTokens(rebuilt); ok {
+			candidates = append(candidates, quoted)
+		}
 	}
 	// A single citation can retain its closing bracket but lose its opening
 	// bracket. Limit this repair to known citation fields (ChenWeb#97).

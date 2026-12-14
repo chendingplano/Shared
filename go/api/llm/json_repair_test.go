@@ -270,3 +270,12 @@ func TestRepairMidObjectEscapedStructuralQuotes(t *testing.T) {
 		t.Fatalf("valid JSON changed: %q", got)
 	}
 }
+
+func TestRepairMixedBrokenAndBareRowCitations(t *testing.T) {
+	input := `{"v":2,"p":[{"n":"sample device","s":[182#r2","182#r3]},{"n":"sample part","s":[182#r7]}]}`
+	want := `{"v":2,"p":[{"n":"sample device","s":["182#r2","182#r3"]},{"n":"sample part","s":["182#r7"]}]}`
+	got, ok := RepairLLMJSON(input)
+	if !ok || got != want {
+		t.Fatalf("RepairLLMJSON = %q, %t; want %q", got, ok, want)
+	}
+}
