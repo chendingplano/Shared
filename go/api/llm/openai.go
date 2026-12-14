@@ -310,7 +310,7 @@ func (c *openaiClient) Complete(ctx context.Context, req Request) (answer *Respo
 			RequestFinishedAt: time.Now().UTC(),
 			InputBodyRef:      captureInputBodyRef(req),
 			OutputBodyRef:     captureOutputBodyRef(req),
-			ErrorMessage:      string(raw),
+			ErrorMessage:      httpErrorMessage(resp.StatusCode, raw),
 			InputBody:         payload,
 			OutputBody:        raw,
 			RecordID:          req.RecordID,
@@ -457,7 +457,7 @@ func (c *openaiClient) Stream(ctx context.Context, req Request, on StreamHandler
 			RequestFinishedAt: time.Now().UTC(),
 			InputBodyRef:      captureInputBodyRef(req),
 			OutputBodyRef:     captureOutputBodyRef(req),
-			ErrorMessage:      string(body),
+			ErrorMessage:      httpErrorMessage(resp.StatusCode, body),
 			InputBody:         payload,
 			OutputBody:        body,
 		}, c.logger)

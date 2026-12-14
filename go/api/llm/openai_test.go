@@ -541,3 +541,52 @@ func TestOpenAIStreamRespectsContextCancel(t *testing.T) {
 		t.Fatal("stream did not return within 5s of cancel")
 	}
 }
+
+// ChenWeb#146: a proxy in front of the provider can answer 522 with an empty body.
+// The usage record must still say which HTTP status the call failed with.
+func TestOpenAICompleteCapturesHTTPStatusWhenErrorBodyEmpty(t *testing.T) {
+	sink := &testUsageCaptureSink{}
+	s := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(522)
+	})
+	c, _ := NewClient(ProviderConfig{
+		ID: ProviderOpenAICompatible, BaseURL: s.URL, APIKey: "sk-TESTVALUE1234",
+	}, loggerutil.CreateDefaultLogger("MID-20261214-01"))
+	_, err := c.Complete(context.Background(), Request{
+		Model:    "vision-test-model",
+		Messages: []Message{{Role: RoleUser, Content: "hi"}},
+		Capture:  &RequestCapture{Sink: sink},
+	})
+	var pe *ProviderError
+	if !errors.As(err, &pe) || pe.HTTPStatus != 522 {
+		t.Fatalf("expected ProviderError with status 522, got %v", err)
+	}
+	records := sink.Records()
+	if len(records) != 1 {
+		t.Fatalf("captured records = %d, want 1", len(records))
+	}
+	if got := records[0].ErrorMessage; got != "http 522" {
+		t.Fatalf("captured error message = %q, want %q", got, "http 522")
+	}
+}
+
+func TestOpenAICompleteCapturesHTTPStatusBeforeErrorBody(t *testing.T) {
+	sink := &testUsageCaptureSink{}
+	s := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":{"message":"Service is too busy"}}`))
+	})
+	c, _ := NewClient(ProviderConfig{
+		ID: ProviderOpenAICompatible, BaseURL: s.URL, APIKey: "sk-TESTVALUE1234",
+	}, loggerutil.CreateDefaultLogger("MID-20261214-02"))
+	_, _ = c.Complete(context.Background(), Request{
+		Model:    "vision-test-model",
+		Messages: []Message{{Role: RoleUser, Content: "hi"}},
+		Capture:  &RequestCapture{Sink: sink},
+	})
+	records := sink.Records()
+	want := `http 503: {"error":{"message":"Service is too busy"}}`
+	if len(records) != 1 || records[0].ErrorMessage != want {
+		t.Fatalf("captured records = %+v, want error message %q", records, want)
+	}
+}

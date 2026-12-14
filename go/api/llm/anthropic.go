@@ -320,7 +320,7 @@ func (c *anthropicClient) Complete(ctx context.Context, req Request) (answer *Re
 			RunID:             req.RunID,
 			RequestStartedAt:  startedAt,
 			RequestFinishedAt: time.Now().UTC(),
-			ErrorMessage:      string(raw),
+			ErrorMessage:      httpErrorMessage(resp.StatusCode, raw),
 			InputBody:         payload,
 			OutputBody:        raw,
 		}, c.logger)
@@ -457,7 +457,7 @@ func (c *anthropicClient) Stream(ctx context.Context, req Request, on StreamHand
 			RunID:             req.RunID,
 			RequestStartedAt:  startedAt,
 			RequestFinishedAt: time.Now().UTC(),
-			ErrorMessage:      string(body),
+			ErrorMessage:      httpErrorMessage(resp.StatusCode, body),
 			InputBody:         payload,
 			OutputBody:        body,
 		}, c.logger)

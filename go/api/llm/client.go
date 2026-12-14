@@ -132,3 +132,14 @@ func truncate(s string, n int) string {
 	}
 	return s[:n] + "…"
 }
+
+// httpErrorMessage is the usage-record error text for a provider's non-2xx response. It leads
+// with the HTTP status, so a response without a body, such as a proxy's 522, is still
+// diagnosable from the record alone (ChenWeb#146).
+func httpErrorMessage(status int, body []byte) string {
+	msg := fmt.Sprintf("http %d", status)
+	if b := strings.TrimSpace(string(body)); b != "" {
+		msg += ": " + b
+	}
+	return msg
+}
