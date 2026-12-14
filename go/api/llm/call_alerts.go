@@ -5,8 +5,10 @@ import "context"
 type callAlertsKey struct{}
 
 // DeferCallAlerts collects alerts for a synchronous model call and its fallback.
-// Call finish with true to discard the alerts when the fallback result is accepted.
+// Call finish with true to discard alerts after recovery. Unrecovered nested
+// scopes forward their alerts to the enclosing scope (ChenWeb#117).
 func DeferCallAlerts(ctx context.Context) (context.Context, func(recovered bool)) {
+	parent := ctx
 	var alerts []func()
 	ctx = context.WithValue(ctx, callAlertsKey{}, func(emit func()) {
 		alerts = append(alerts, emit)
@@ -14,7 +16,7 @@ func DeferCallAlerts(ctx context.Context) (context.Context, func(recovered bool)
 	return ctx, func(recovered bool) {
 		if !recovered {
 			for _, emit := range alerts {
-				emit()
+				ReportCallAlert(parent, emit)
 			}
 		}
 		alerts = nil

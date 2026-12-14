@@ -67,3 +67,24 @@ func TestExtractJSON_DefersResponseTimeoutAlertsForFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestNestedCallAlertsWaitForOuterOutcome(t *testing.T) {
+	for _, recovered := range []bool{false, true} {
+		alerts := 0
+		outer, finishOuter := DeferCallAlerts(context.Background())
+		inner, finishInner := DeferCallAlerts(outer)
+		ReportCallAlert(inner, func() { alerts++ })
+		finishInner(false)
+		if alerts != 0 {
+			t.Fatal("inner failure escaped before outer outcome")
+		}
+		finishOuter(recovered)
+		want := 1
+		if recovered {
+			want = 0
+		}
+		if alerts != want {
+			t.Fatalf("alerts = %d, want %d", alerts, want)
+		}
+	}
+}
