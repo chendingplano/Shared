@@ -157,7 +157,7 @@ type structuredOutputFailure struct {
 func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JSONExtractionInput, contract StructuredOutputContract, model string, attempts, maxAttempts int, failures []structuredOutputFailure, result *StructuredOutputResult, resultErr error) {
 	outcome := "failed"
 	var explanation strings.Builder
-	var summary string
+	var correctionSummary string
 	fmt.Fprintf(&explanation, "Model %q did not produce an accepted answer on its first attempt. ", model)
 	for _, failure := range failures {
 		switch failure.Stage {
@@ -182,18 +182,40 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 	}
 	if resultErr == nil && result != nil {
 		outcome = "recovered"
-		summary = "AlertID: subsequent attempts succeeded. "
-		fmt.Fprintf(&explanation, "Attempt %d passed the response schema and all configured checks; the answer was accepted. This is software validation, not a human accuracy review. No action is needed for this recovered call; investigate if the same failure recurs. This outcome does not establish whether the overall operation succeeded. ", attempts)
-		if contract.DescribeCorrection != nil {
-			for _, failure := range failures {
-				if failure.parsed != nil {
-					if detail := strings.TrimSpace(contract.DescribeCorrection(failure.parsed, result.Parsed)); detail != "" {
-						explanation.WriteString(detail)
-						explanation.WriteString(" ")
-					}
-				}
+		// Keep the alert readable; full errors, corrections and usage IDs remain
+		// in the diagnostic attributes below (ChenWeb#117).
+		explanation.Reset()
+		first := failures[0]
+		reason := strings.TrimSpace(strings.TrimPrefix(first.Error, "structured output check failure: "))
+		if first.Stage == "parse" {
+			var value any
+			if err := json.Unmarshal([]byte(first.Raw), &value); err != nil {
+				reason = "The model returned invalid JSON: " + err.Error()
+			} else {
+				reason = "The model returned JSON of the wrong shape; an object was required"
+			}
+		} else if first.Stage == "schema_validation" {
+			if _, detail, ok := strings.Cut(first.Error, "\n"); ok {
+				reason = "The model response failed validation: " + strings.TrimPrefix(strings.TrimSpace(detail), "- ")
 			}
 		}
+		if contract.DescribeCorrection != nil && first.parsed != nil {
+			if detail := strings.TrimSpace(contract.DescribeCorrection(first.parsed, result.Parsed)); detail != "" {
+				reason = detail
+				correctionSummary = detail
+			}
+		}
+		if contract.DescribeFailure != nil {
+			if detail := strings.TrimSpace(contract.DescribeFailure(first.parsed)); detail != "" {
+				reason = detail
+			}
+		}
+		reason, _, _ = strings.Cut(reason, "\n")
+		if runes := []rune(reason); len(runes) > 400 {
+			reason = string(runes[:400]) + "…"
+		}
+		fmt.Fprintf(&explanation, "%s. Attempt %d succeeded.", strings.TrimRight(reason, ". "), attempts)
+
 	} else if errors.Is(resultErr, ErrStructuredOutputRetriesExhausted) {
 		outcome = "exhausted"
 		fmt.Fprintf(&explanation, "All %d allowed attempts failed validation. No answer was accepted. Inspect the rejected answers and correction instructions, fix the response handling or prompt, and retry the affected operation when ready.", attempts)
@@ -212,6 +234,9 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 		"error", last.Error, "raw_response", last.Raw, "failure_history", string(history),
 		"event_id", last.EventID,
 	}
+	if correctionSummary != "" {
+		fields = append(fields, "correction_summary", correctionSummary)
+	}
 	if result != nil {
 		fields = append(fields, "accepted_response", result.Raw, "accepted_event_id", result.EventID)
 	}
@@ -229,7 +254,7 @@ func (c *OpenAIJSONClient) logStructuredOutputOutcome(ctx context.Context, in JS
 		logger = jimoLogger.WithLocation(loc)
 	}
 	fields = append(fields, "call_loc", loc, "loc", loc)
-	message := summary + strings.TrimSpace(explanation.String()) + " (ChenWeb#117)"
+	message := strings.TrimSpace(explanation.String()) + " (ChenWeb#117)"
 	ReportCallAlert(ctx, func() {
 		if outcome == "recovered" {
 			logger.Warn(message+" (MID-20261214-35)", fields...)

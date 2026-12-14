@@ -146,8 +146,8 @@ func TestExtractStructuredJSON_AlertsOnlyAfterRetryOutcome(t *testing.T) {
 			if fields["retry_outcome"] != tc.outcome || fields["attempt"] != len(tc.responses) {
 				t.Fatalf("missing final outcome: %#v", fields)
 			}
-			if !strings.Contains(entries[0].message, "The software sent correction instructions.") || !strings.Contains(entries[0].message, "Attempt 1") {
-				t.Fatalf("alert does not explain correction: %s", entries[0].message)
+			if tc.outcome == "recovered" && !strings.Contains(entries[0].message, fmt.Sprintf("Attempt %d succeeded.", len(tc.responses))) {
+				t.Fatalf("missing accepted attempt: %s", entries[0].message)
 			}
 			if strings.Contains(entries[0].message, "Retry instructions:") || strings.Contains(entries[0].message, "Validation issue:") {
 				t.Errorf("alert repeated correction text: %s", entries[0].message)
@@ -155,21 +155,14 @@ func TestExtractStructuredJSON_AlertsOnlyAfterRetryOutcome(t *testing.T) {
 			if !strings.Contains(fmt.Sprint(fields["failure_history"]), "Retry instructions:") {
 				t.Fatalf("correction history missing: %#v", fields)
 			}
-			if tc.outcome == "recovered" && !strings.HasPrefix(entries[0].message, "AlertID: subsequent attempts succeeded. ") {
-				t.Errorf("recovered outcome not at start: %s", entries[0].message)
-			}
-			if tc.outcome != "recovered" && strings.HasPrefix(entries[0].message, "AlertID: subsequent attempts succeeded") {
-				t.Errorf("failed call marked as recovered: %s", entries[0].message)
+			if tc.outcome == "recovered" && (strings.Contains(entries[0].message, "No action is needed") || strings.Contains(entries[0].message, "human accuracy")) {
+				t.Errorf("recovered alert includes boilerplate: %s", entries[0].message)
 			}
 			if tc.outcome == "recovered" && fields["accepted_response"] != valid {
 				t.Fatalf("accepted response missing: %#v", fields)
 			}
-			guidance := "No action is needed for this recovered call"
-			if tc.outcome == "exhausted" {
-				guidance = "Inspect the rejected answers and correction instructions"
-			}
-			if !strings.Contains(entries[0].message, guidance) {
-				t.Errorf("missing next action %q: %s", guidance, entries[0].message)
+			if tc.outcome == "exhausted" && !strings.Contains(entries[0].message, "Inspect the rejected answers and correction instructions") {
+				t.Error("exhausted alert omitted next action")
 			}
 			if tc.outcome == "exhausted" && len(logger.Errors()) != 1 {
 				t.Fatal("exhausted retries must raise an error")
@@ -357,7 +350,7 @@ func TestExtractStructuredJSON_PreservesFailureHistoryWithContext(t *testing.T) 
 	}
 }
 
-func TestExtractStructuredJSON_RecoveredWarningStartsWithOutcome(t *testing.T) {
+func TestExtractStructuredJSON_RecoveredWarningStatesCauseAndAcceptedAttempt(t *testing.T) {
 	srv := newStructuredOutputTestServer(t, []string{`{"topics":`, `{"topics":[{"topic_desc":"x","lines":["1-2"]}]}`})
 	defer srv.Close()
 	logger := &recordingLogger{}
@@ -369,7 +362,7 @@ func TestExtractStructuredJSON_RecoveredWarningStartsWithOutcome(t *testing.T) {
 	}
 	for _, entry := range logger.Warnings() {
 		if strings.Contains(entry.message, "ChenWeb#117") {
-			if !strings.HasPrefix(entry.message, "AlertID: subsequent attempts succeeded. ") {
+			if !strings.HasPrefix(entry.message, "The model returned invalid JSON: unexpected end of JSON input. Attempt 2 succeeded.") {
 				t.Fatalf("outcome not at start: %q", entry.message)
 			}
 			return
@@ -679,5 +672,33 @@ func TestExtractStructuredJSON_ProviderFailureReturnsItsEventID(t *testing.T) {
 				t.Fatal("provider failure lost retry note or created extra event")
 			}
 		})
+	}
+}
+
+func TestRecoveredMessageUsesConcreteCauseWithoutBoilerplate(t *testing.T) {
+	logger := &recordingLogger{}
+	client := &OpenAIJSONClient{logger: logger}
+	contract := testTopicContract()
+	const reason = `For reference 5, the model returned source line 117 instead of an array such as ["117"]`
+	contract.DescribeFailure = func(map[string]any) string { return reason }
+	failures := []structuredOutputFailure{{Attempt: 1, Stage: "check", Error: "Reference 5 has no source lines", Raw: "original response", Correction: "full retry instructions", EventID: "failed-id"}}
+	client.logStructuredOutputOutcome(context.Background(), JSONExtractionInput{}, contract, "test-model", 2, 3, failures, &StructuredOutputResult{Parsed: map[string]any{}, Raw: "accepted response", EventID: "accepted-id"}, nil)
+	entries := logger.Warnings()
+	if len(entries) != 1 {
+		t.Fatalf("got %d alerts", len(entries))
+	}
+	if !strings.HasPrefix(entries[0].message, reason+". Attempt 2 succeeded. (ChenWeb#117)") {
+		t.Fatalf("unexpected message: %s", entries[0].message)
+	}
+	for _, text := range []string{"No action", "Details:", "human accuracy", "Retry instructions", "response schema"} {
+		if strings.Contains(entries[0].message, text) {
+			t.Fatalf("unwanted boilerplate %q", text)
+		}
+	}
+	fields := fmt.Sprint(entries[0].args)
+	for _, text := range []string{"original response", "full retry instructions", "accepted response", "failed-id", "accepted-id"} {
+		if !strings.Contains(fields, text) {
+			t.Fatalf("lost diagnostic %q", text)
+		}
 	}
 }
