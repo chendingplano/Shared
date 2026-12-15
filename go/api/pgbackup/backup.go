@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -61,6 +62,7 @@ func (s *BackupService) Initialize(ctx context.Context, logger *slog.Logger) err
 		s.config.WALArchiveDir,
 		s.config.LogDir,
 		s.config.ScriptsDir,
+		StateDir(s.config.BackupBaseDir),
 	}
 
 	for _, dir := range dirs {
@@ -89,6 +91,21 @@ func (s *BackupService) Initialize(ctx context.Context, logger *slog.Logger) err
 
 // installArchiveScript creates the WAL archive shell script
 func (s *BackupService) installArchiveScript(logger *slog.Logger) error {
+	// These values are written into a bash script between double quotes, so
+	// they must not contain characters bash would interpret there.
+	remoteHost, remoteDir := "", ""
+	if s.config.RemoteEnabled() {
+		remoteHost, remoteDir = s.config.RemoteHost, strings.TrimSuffix(s.config.RemoteBaseDir(), "/")
+		if err := checkRemotePath(remoteDir); err != nil {
+			return err
+		}
+		for _, v := range []string{remoteHost, s.config.RemoteUserOrDefault()} {
+			if strings.ContainsAny(v, "\"$`\\!' \t\n") {
+				return fmt.Errorf("remote host or user %q holds characters that cannot go into the archive script (MID-20261215-04)", v)
+			}
+		}
+	}
+
 	scriptContent := fmt.Sprintf(`#!/bin/bash
 # archive_wal.sh - PostgreSQL WAL archive script
 # Called by PostgreSQL: archive_command = '%s %%p %%f'
@@ -104,6 +121,7 @@ WAL_FILENAME="$2"
 
 ARCHIVE_DIR="%s"
 LOG_FILE="%s/wal_archive.log"
+STATE_DIR="%s"
 
 log() {
     echo "$(date '+%%Y-%%m-%%d %%H:%%M:%%S') - $1" >> "$LOG_FILE"
@@ -135,28 +153,52 @@ else
 fi
 
 # Remote sync (non-blocking)
-if [ -n "${PG_BACKUP_REMOTE_HOST:-}" ]; then
-    REMOTE_USER="${PG_BACKUP_REMOTE_USER:-$(whoami)}"
-    REMOTE_DIR="${PG_BACKUP_REMOTE_DIR:-$(dirname "$ARCHIVE_DIR")}"
-    REMOTE_PORT="${PG_BACKUP_REMOTE_PORT:-22}"
+# The remote settings are written in by 'pgbackup init', because PostgreSQL
+# runs this script with the environment it was started with, which usually
+# lacks them. Run 'pgbackup init' again after changing PG_BACKUP_REMOTE_*.
+# Values in the environment still take precedence.
+REMOTE_HOST="${PG_BACKUP_REMOTE_HOST:-%s}"
+if [ -n "$REMOTE_HOST" ]; then
+    REMOTE_USER="${PG_BACKUP_REMOTE_USER:-%s}"
+    REMOTE_DIR="${PG_BACKUP_REMOTE_DIR:-%s}"
+    REMOTE_PORT="${PG_BACKUP_REMOTE_PORT:-%d}"
     REMOTE_WAL_DIR="$REMOTE_DIR/wal_archive"
+    # BatchMode and the timeouts keep an unreachable host from stalling
+    # archiving; a missed file is copied by the next 'pgbackup backup' or
+    # 'pgbackup sync'.
+    SSH_CMD="ssh -p $REMOTE_PORT -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o StrictHostKeyChecking=accept-new"
     # Create remote directory first (--mkpath not available on older rsync)
-    ssh -p "$REMOTE_PORT" -o StrictHostKeyChecking=accept-new \
-        "$REMOTE_USER@$PG_BACKUP_REMOTE_HOST" "mkdir -p $REMOTE_WAL_DIR" 2>/dev/null
-    if rsync -az --timeout=30 \
-        -e "ssh -p $REMOTE_PORT -o StrictHostKeyChecking=accept-new" \
-        "$DEST" "$REMOTE_USER@$PG_BACKUP_REMOTE_HOST:$REMOTE_WAL_DIR/" 2>/dev/null; then
+    $SSH_CMD "$REMOTE_USER@$REMOTE_HOST" "mkdir -p $REMOTE_WAL_DIR" 2>/dev/null || true
+    # Record each outcome in STATE_DIR so health checks can raise an alarm when
+    # copies keep failing (for example after the remote address changed).
+    # wal_remote_first_fail marks when the current run of failures began.
+    mkdir -p "$STATE_DIR"
+    if RSYNC_OUT=$(rsync -az --timeout=30 -e "$SSH_CMD" \
+        "$DEST" "$REMOTE_USER@$REMOTE_HOST:$REMOTE_WAL_DIR/" 2>&1); then
         log "Remote sync OK: $WAL_FILENAME"
+        echo "$(date +%%s) $WAL_FILENAME" > "$STATE_DIR/wal_remote_last_ok"
+        rm -f "$STATE_DIR/wal_remote_first_fail"
     else
-        log "WARNING: Remote sync failed for $WAL_FILENAME (will be caught up by pgbackup sync)"
+        REASON=$(printf '%%s\n' "$RSYNC_OUT" | tr -d '\r' | grep -v '^[[:space:]]*$' | head -1 | cut -c1-300 || true)
+        log "WARNING: Remote sync failed for $WAL_FILENAME: $REASON (will be caught up by pgbackup backup or pgbackup sync)"
+        echo "$(date +%%s) $WAL_FILENAME $REASON" > "$STATE_DIR/wal_remote_last_fail"
+        [ -f "$STATE_DIR/wal_remote_first_fail" ] || cp "$STATE_DIR/wal_remote_last_fail" "$STATE_DIR/wal_remote_first_fail"
     fi
 fi
 
 exit 0
-`, s.config.ArchiveScriptPath, s.config.WALArchiveDir, s.config.LogDir)
+`, s.config.ArchiveScriptPath, s.config.WALArchiveDir, s.config.LogDir, StateDir(s.config.BackupBaseDir),
+		remoteHost, s.config.RemoteUserOrDefault(), remoteDir, s.config.RemotePort)
 
-	if err := os.WriteFile(s.config.ArchiveScriptPath, []byte(scriptContent), 0755); err != nil {
+	// Write to a temporary file and rename it, so PostgreSQL never runs a
+	// half-written script.
+	tmpPath := s.config.ArchiveScriptPath + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(scriptContent), 0755); err != nil {
 		return fmt.Errorf("failed to write archive script: %w (%s)", err, LOC_BACKUP_DIR)
+	}
+	if err := os.Rename(tmpPath, s.config.ArchiveScriptPath); err != nil {
+		os.Remove(tmpPath)
+		return fmt.Errorf("failed to install archive script: %w (MID-20261215-01)", err)
 	}
 
 	logger.Info("Installed WAL archive script", "path", s.config.ArchiveScriptPath)

@@ -7,7 +7,10 @@ import (
 	"log/slog"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Location codes for remote sync operations
@@ -150,6 +153,57 @@ func (s *BackupService) SyncAll(ctx context.Context, logger *slog.Logger) (*Sync
 	}, nil
 }
 
+// sshOptions are the options for every SSH connection to the remote host.
+// BatchMode makes a missing key fail at once instead of waiting for a password
+// prompt nobody can answer (launchd, archive_command). The timeouts keep an
+// unreachable host from stalling a job: the remote host is treated as a server
+// somewhere on the Internet, which can be down or unreachable at any time.
+func (s *BackupService) sshOptions() []string {
+	return []string{
+		"-p", fmt.Sprintf("%d", s.config.RemotePort),
+		"-o", "BatchMode=yes",
+		"-o", "ConnectTimeout=15",
+		"-o", "ServerAliveInterval=15",
+		"-o", "ServerAliveCountMax=4",
+		"-o", "StrictHostKeyChecking=accept-new",
+	}
+}
+
+// remoteTarget returns user@host for SSH.
+func (s *BackupService) remoteTarget() string {
+	return fmt.Sprintf("%s@%s", s.config.RemoteUserOrDefault(), s.config.RemoteHost)
+}
+
+// safeRemotePath matches the remote paths this package passes to a remote
+// shell. Remote commands go through the remote user's login shell, which may
+// be csh, so paths are restricted to characters that need no quoting at all.
+var safeRemotePath = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
+
+// checkRemotePath rejects a remote path that is not absolute, is the root or
+// home of the filesystem, or holds characters a shell would interpret.
+func checkRemotePath(path string) error {
+	clean := strings.TrimSuffix(path, "/")
+	if !safeRemotePath.MatchString(clean) || strings.Contains(clean, "..") ||
+		strings.Count(clean, "/") < 2 {
+		return fmt.Errorf("unsafe remote path %q: use an absolute path of at least two levels with letters, digits, '.', '_', '-' and '/' only (MID-20261215-88)", path)
+	}
+	return nil
+}
+
+// runRemote runs one command on the remote host over SSH and returns its
+// standard output.
+func (s *BackupService) runRemote(ctx context.Context, command string) (string, error) {
+	args := append(s.sshOptions(), s.remoteTarget(), command)
+	cmd := exec.CommandContext(ctx, "ssh", args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return stdout.String(), fmt.Errorf("remote command failed: %w: %s (MID-20261215-02)", err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.String(), nil
+}
+
 // ensureRemoteDir creates the remote directory via SSH before rsync.
 // This replaces rsync's --mkpath which is not available on older rsync versions.
 func (s *BackupService) ensureRemoteDir(ctx context.Context, dest string) error {
@@ -159,17 +213,12 @@ func (s *BackupService) ensureRemoteDir(ctx context.Context, dest string) error 
 		return fmt.Errorf("invalid remote dest format: %s", dest)
 	}
 	remoteDir := parts[1]
+	if err := checkRemotePath(remoteDir); err != nil {
+		return err
+	}
 
-	cmd := exec.CommandContext(ctx, "ssh",
-		"-p", fmt.Sprintf("%d", s.config.RemotePort),
-		"-o", "StrictHostKeyChecking=accept-new",
-		parts[0],
-		fmt.Sprintf("mkdir -p %s", remoteDir),
-	)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to create remote dir %s: %w: %s", remoteDir, err, stderr.String())
+	if _, err := s.runRemote(ctx, fmt.Sprintf("mkdir -p %s", remoteDir)); err != nil {
+		return fmt.Errorf("failed to create remote dir %s: %w", remoteDir, err)
 	}
 	return nil
 }
@@ -182,7 +231,7 @@ func (s *BackupService) runRsync(ctx context.Context, src, dest string) (string,
 		return "", fmt.Errorf("%w (%s)", err, LOC_REMOTE_RSYNC)
 	}
 
-	sshCmd := fmt.Sprintf("ssh -p %d -o StrictHostKeyChecking=accept-new", s.config.RemotePort)
+	sshCmd := "ssh " + strings.Join(s.sshOptions(), " ")
 
 	args := []string{
 		"-az",
@@ -205,4 +254,36 @@ func (s *BackupService) runRsync(ctx context.Context, src, dest string) (string,
 	}
 
 	return output, nil
+}
+
+// RemoteDiskSpace measures the free space of the file system that holds the
+// remote backup folder (POSIX df output, 1024-byte blocks).
+func (s *BackupService) RemoteDiskSpace(ctx context.Context, now time.Time) (*DiskSpace, error) {
+	dir := strings.TrimSuffix(s.config.RemoteBaseDir(), "/")
+	if err := checkRemotePath(dir); err != nil {
+		return nil, err
+	}
+	out, err := s.runRemote(ctx, fmt.Sprintf("df -Pk %s", dir))
+	if err != nil {
+		return nil, err
+	}
+	return parseDFOutput(out, now)
+}
+
+// parseDFOutput reads total and available kilobytes from `df -Pk` output.
+func parseDFOutput(out string, now time.Time) (*DiskSpace, error) {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) < 2 {
+		return nil, fmt.Errorf("unexpected df output %q (MID-20261215-77)", out)
+	}
+	f := strings.Fields(lines[len(lines)-1])
+	if len(f) < 4 {
+		return nil, fmt.Errorf("unexpected df output %q (MID-20261215-81)", out)
+	}
+	total, err1 := strconv.ParseInt(f[1], 10, 64)
+	avail, err2 := strconv.ParseInt(f[3], 10, 64)
+	if err1 != nil || err2 != nil {
+		return nil, fmt.Errorf("unexpected df output %q (MID-20261215-86)", out)
+	}
+	return &DiskSpace{FreeBytes: avail * 1024, TotalBytes: total * 1024, MeasuredAt: now}, nil
 }

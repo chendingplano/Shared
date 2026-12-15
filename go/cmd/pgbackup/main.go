@@ -4,9 +4,11 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/chendingplano/shared/go/api/pgbackup"
@@ -133,6 +135,8 @@ var backupCmd = &cobra.Command{
 The backup includes all database files compressed with gzip.
 WAL files are streamed during the backup to ensure consistency.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// Arguments are valid by now; a failure is not a usage error.
+		cmd.SilenceUsage = true
 		logger := createLogger()
 		ctx := context.Background()
 
@@ -142,16 +146,23 @@ WAL files are streamed during the backup to ensure consistency.`,
 		}
 
 		service := pgbackup.NewBackupService(config)
+		started := time.Now()
 
 		// Check disk space first
 		if err := service.CheckDiskSpace(ctx, logger); err != nil {
-			return fmt.Errorf("disk space check failed: %w", err)
+			err = fmt.Errorf("disk space check failed: %w", err)
+			recordRun(config, logger, pgbackup.OpBackup, failedRun(started, err, false))
+			return err
 		}
 
 		result, err := service.PerformBaseBackup(ctx, logger)
 		if err != nil {
+			recordRun(config, logger, pgbackup.OpBackup, failedRun(started, err, false))
 			return err
 		}
+		recordRun(config, logger, pgbackup.OpBackup, pgbackup.RunRecord{
+			StartedAt: result.StartTime, FinishedAt: result.EndTime, OK: true,
+			BackupID: result.BackupID, SizeBytes: result.SizeBytes})
 
 		fmt.Println()
 		fmt.Println("Backup completed successfully!")
@@ -160,6 +171,20 @@ WAL files are streamed during the backup to ensure consistency.`,
 		fmt.Printf("  Size:        %.2f MB\n", float64(result.SizeBytes)/(1024*1024))
 		fmt.Printf("  Duration:    %s\n", result.EndTime.Sub(result.StartTime).Round(time.Second))
 		fmt.Println()
+
+		// Catch up the remote copy: the archive script copies each WAL file
+		// once and gives up if the remote host is unreachable, so files can be
+		// missing there. rsync sends only what is missing. The backup is safe
+		// locally either way, but a failed copy makes the command fail, so the
+		// job's exit status and the health check both show it.
+		if config.RemoteEnabled() {
+			syncResult, err := syncAndRecord(ctx, config, service, logger)
+			if err != nil {
+				fmt.Printf("Backup is complete locally, but the remote copy was not updated.\n")
+				return err
+			}
+			fmt.Printf("Remote copy up to date: %s\n\n", syncResult.Destination)
+		}
 
 		return nil
 	},
@@ -325,8 +350,16 @@ var cleanupCmd = &cobra.Command{
 Retention rules:
 - Keep at least PG_BACKUP_RETAIN_COUNT backups (default: 3)
 - Delete backups older than PG_BACKUP_RETAIN_DAYS (default: 7 days)
-- Clean WAL files no longer needed for recovery`,
+- Clean WAL files no longer needed for recovery
+
+When PG_BACKUP_REMOTE_HOST is set, the remote copy is cleaned too, with its
+own settings:
+- Keep at least PG_BACKUP_REMOTE_RETAIN_COUNT backups (default: 7)
+- Delete backups older than PG_BACKUP_REMOTE_RETAIN_DAYS (default: 14 days)
+- Delete WAL files archived before the oldest remote backup kept`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// Arguments are valid by now; a failure is not a usage error.
+		cmd.SilenceUsage = true
 		logger := createLogger()
 		ctx := context.Background()
 
@@ -336,10 +369,13 @@ Retention rules:
 		}
 
 		service := pgbackup.NewBackupService(config)
+		started := time.Now()
 		result, err := service.ApplyRetention(ctx, logger)
 		if err != nil {
+			recordRun(config, logger, pgbackup.OpCleanup, failedRun(started, err, false))
 			return err
 		}
+		recordRun(config, logger, pgbackup.OpCleanup, pgbackup.RunRecord{StartedAt: started, OK: true})
 
 		fmt.Println()
 		fmt.Println("Cleanup completed!")
@@ -356,6 +392,25 @@ Retention rules:
 			}
 			fmt.Println()
 		}
+
+		if !config.RemoteEnabled() {
+			return nil
+		}
+		started = time.Now()
+		remoteResult, err := service.ApplyRemoteRetention(ctx, logger)
+		if err != nil {
+			recordRun(config, logger, pgbackup.OpRemoteCleanup, failedRun(started, err, true))
+			return fmt.Errorf("remote cleanup failed: %w", err)
+		}
+		recordRun(config, logger, pgbackup.OpRemoteCleanup, pgbackup.RunRecord{StartedAt: started, OK: true})
+		if disk, err := service.RemoteDiskSpace(ctx, time.Now()); err == nil {
+			_ = pgbackup.RecordRemoteDisk(config.BackupBaseDir, *disk)
+		}
+		fmt.Println("Remote cleanup completed! (MID-20261215-09)")
+		fmt.Printf("  Deleted backups:    %d\n", len(remoteResult.DeletedBackups))
+		fmt.Printf("  Retained backups:   %d\n", len(remoteResult.RetainedBackups))
+		fmt.Printf("  Deleted WAL files:  %d\n", remoteResult.DeletedWALFiles)
+		fmt.Println()
 
 		return nil
 	},
@@ -450,8 +505,11 @@ Requires PG_BACKUP_REMOTE_HOST to be set. Optional:
   PG_BACKUP_REMOTE_DIR     Remote directory (default: same as PG_BACKUP_DIR)
   PG_BACKUP_REMOTE_PORT    SSH port (default: 22)
 
-Requires SSH key-based authentication to the remote host.`,
+Requires SSH key-based authentication to the remote host.
+'pgbackup backup' runs the same sync after each backup.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		// Arguments are valid by now; a failure is not a usage error.
+		cmd.SilenceUsage = true
 		logger := createLogger()
 		ctx := context.Background()
 
@@ -465,8 +523,8 @@ Requires SSH key-based authentication to the remote host.`,
 		}
 
 		service := pgbackup.NewBackupService(config)
-		result, err := service.SyncAll(ctx, logger)
-		if err != nil {
+		result, err := syncAndRecord(ctx, config, service, logger)
+		if result == nil {
 			return err
 		}
 
@@ -488,7 +546,54 @@ Requires SSH key-based authentication to the remote host.`,
 	},
 }
 
+var healthCmd = &cobra.Command{
+	Use:   "health",
+	Short: "Check whether backups are working",
+	Long: `Reads the records of recent backup, copy and cleanup runs, the backup
+folders and PostgreSQL's archiving statistics, and reports whether the database
+can be restored from the backups. It changes nothing.
+
+Exit status: 0 when healthy or only warnings, 1 when a backup problem needs
+attention. With --json, prints the full report as JSON.`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ctx := context.Background()
+		var db *sql.DB
+		if config, err := pgbackup.LoadConfig(); err == nil {
+			if conn, err := connectDB(config); err == nil {
+				db = conn
+				defer db.Close()
+			}
+		}
+		report := pgbackup.CheckHealth(ctx, db, time.Now())
+
+		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+			out, _ := json.MarshalIndent(report, "", "  ")
+			fmt.Println(string(out))
+		} else {
+			fmt.Printf("Backup health: %s\n", strings.ToUpper(report.Health.Level))
+			for _, p := range report.Health.Problems {
+				fmt.Printf("  [%s] %s\n", p.Level, p.Message)
+			}
+			if st := report.Stats; st != nil {
+				fmt.Printf("  Full backups: %d (%s), latest %s\n", st.BackupCount,
+					pgbackup.FormatBytes(st.BackupsBytes), st.LatestBackupTime.Format("2006-01-02 15:04"))
+				if st.RemoteEnabled {
+					fmt.Printf("  Remote: %s\n", st.RemoteTarget)
+				}
+			}
+		}
+		if report.Health.Level == pgbackup.HealthFailed {
+			cmd.SilenceUsage = true
+			return fmt.Errorf("backup needs attention (MID-20261215-87)")
+		}
+		return nil
+	},
+}
+
 func init() {
+	healthCmd.Flags().Bool("json", false, "Print the report as JSON")
+	rootCmd.AddCommand(healthCmd)
+
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose output")
 
 	restoreCmd.Flags().String("target-time", "", "Point-in-time recovery target (format: 2006-01-02 15:04:05)")

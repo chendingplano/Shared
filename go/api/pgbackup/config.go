@@ -47,6 +47,12 @@ type BackupConfig struct {
 	RemoteDir  string // Remote backup directory (PG_BACKUP_REMOTE_DIR, default: same as BackupBaseDir)
 	RemotePort int    // SSH port (PG_BACKUP_REMOTE_PORT, default: 22)
 
+	// Remote retention (applied by cleanup when remote sync is configured).
+	// Keep these at least as large as the local settings: the remote copy is
+	// meant to hold the longer history.
+	RemoteRetainDays  int // Keep remote backups for N days (PG_BACKUP_REMOTE_RETAIN_DAYS, default: 14)
+	RemoteRetainCount int // Keep at least N remote backups (PG_BACKUP_REMOTE_RETAIN_COUNT, default: 7)
+
 	// PostgreSQL data directory (for recovery)
 	PGDataDir string
 }
@@ -83,6 +89,8 @@ func LoadConfig() (*BackupConfig, error) {
 		RemoteUser:        getEnvOrDefault("PG_BACKUP_REMOTE_USER", ""),
 		RemoteDir:         getEnvOrDefault("PG_BACKUP_REMOTE_DIR", ""),
 		RemotePort:        getEnvIntOrDefault("PG_BACKUP_REMOTE_PORT", 22),
+		RemoteRetainDays:  getEnvIntOrDefault("PG_BACKUP_REMOTE_RETAIN_DAYS", 14),
+		RemoteRetainCount: getEnvIntOrDefault("PG_BACKUP_REMOTE_RETAIN_COUNT", 7),
 		PGDataDir:         os.Getenv("PGDATA"),
 	}
 

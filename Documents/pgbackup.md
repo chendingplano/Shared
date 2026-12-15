@@ -83,7 +83,11 @@
  ### Scheduled Jobs:
  
  - ~/Library/LaunchAgents/com.shared.pgbackup.plist - Daily backup at 2 AM
- - ~/Library/LaunchAgents/com.shared.pgbackup-cleanup.plist - Weekly cleanup on Sundays
+ - ~/Library/LaunchAgents/com.shared.pgbackup-cleanup.plist - Daily cleanup at 3 AM
+
+ Both jobs start `pgbackup` through `mise exec` in the project folder that holds the
+ `PG_*` settings (see "macOS (launchd)" below), because launchd does not read mise
+ configuration.
  
  ### Prerequisites
  
@@ -111,6 +115,8 @@
  | `PG_BACKUP_REMOTE_USER` | No | current user | SSH username for remote host |
  | `PG_BACKUP_REMOTE_DIR` | No | same as `PG_BACKUP_DIR` | Remote directory path for backups |
  | `PG_BACKUP_REMOTE_PORT` | No | 22 | SSH port for remote host |
+ | `PG_BACKUP_REMOTE_RETAIN_DAYS` | No | 14 | Delete remote backups older than N days (beyond the minimum count) |
+ | `PG_BACKUP_REMOTE_RETAIN_COUNT` | No | 7 | Always keep at least N remote backups |
  
  ## Installation & Setup
  
@@ -291,6 +297,12 @@
  - Keeps minimum `PG_BACKUP_RETAIN_COUNT` backups
  - Deletes backups older than `PG_BACKUP_RETAIN_DAYS`
  - Cleans orphaned WAL files
+ - When `PG_BACKUP_REMOTE_HOST` is set, also cleans the remote copy over SSH with
+   `PG_BACKUP_REMOTE_RETAIN_COUNT` and `PG_BACKUP_REMOTE_RETAIN_DAYS`. Remote WAL files
+   archived before the oldest remote backup kept are deleted; timeline history files are
+   kept. Remote sync itself never deletes anything, so without this the remote copy grows
+   without limit. Keep the remote settings at least as large as the local ones: the
+   remote holds the longer history. The remote side needs GNU `find` (any Linux server).
  
  ### `pgbackup sync`
  
@@ -304,6 +316,40 @@
  - Uses rsync over SSH (key-based auth required)
  - Syncs both base backups and WAL archive files
  - Useful as a periodic catch-up for any WAL files that failed inline sync
+ 
+ ### `pgbackup health`
+ 
+ Check whether backups are working:
+ 
+ ```bash
+ pgbackup health          # verdict and problems, for people
+ pgbackup health --json   # full report, for programs
+ ```
+ 
+ - Reads the run records in `$PG_BACKUP_DIR/state/`, the backup folders and
+   PostgreSQL's archiving statistics (`pg_stat_archiver`). Changes nothing and never
+   contacts the remote host.
+ - Verdict: `ok`, `warning`, `failed` or `not_configured`, with one problem per reason
+   (stable `code`, an operator message, and since when).
+ - Fails when: no full backup, or the last one failed or is older than 26 hours;
+   archiving is off or failing; the remote copy failed or is older than 26 hours; WAL
+   files have not reached the remote host, or the remote host has not answered, for
+   20 minutes. Warns on cleanup failures and on less free space than two full backups.
+ - Exit status 1 when the verdict is `failed`, otherwise 0.
+ - The same check is available to programs as `pgbackup.CheckHealth(ctx, db, now)`.
+   ChenWeb uses it for its backup alarm and its System dashboard.
+ 
+ **Run records.** `backup`, `sync` and `cleanup` record each outcome in
+ `state/runs.json` (last attempt and last success per operation, and the remote free
+ space). The archive script records each remote WAL copy in `state/wal_remote_last_ok`,
+ `wal_remote_last_fail` and `wal_remote_first_fail`; the last marks the start of the
+ current run of failures and is removed by the next success or a full `sync`.
+ `pgbackup.ProbeRemote` checks that the remote host answers and records the result;
+ a program that watches the backup should call it regularly, because the archive
+ script only contacts the remote host when the database writes.
+ 
+ **Exit status of `backup` and `sync`.** Both exit with an error when the copy to the
+ remote host fails, even though a backup made by `backup` is complete locally.
  
  ### `pgbackup status`
  
@@ -409,7 +455,14 @@
  | Job | Schedule | Purpose |
  |-----|----------|---------|
  | `com.shared.pgbackup.plist` | Daily at 2:00 AM | Create base backup |
- | `com.shared.pgbackup-cleanup.plist` | Sunday at 3:00 AM | Apply retention policy |
+ | `com.shared.pgbackup-cleanup.plist` | Daily at 3:00 AM | Apply retention policy (local and remote) |
+
+ **Settings reach the jobs through mise.** launchd starts programs with an almost empty
+ environment and never reads `mise.local.toml`. Each plist therefore runs
+ `mise -C <project folder> exec -- <path>/pgbackup <command>`, with `PATH` including
+ the folders that hold `mise` and `pg_basebackup`. This keeps the database password out
+ of the plist. Do not set `KeepAlive` on these jobs: a job that fails at once (for
+ example, a missing setting) is then restarted in a loop and fills its error log.
  
  **Commands:**
  
@@ -456,7 +509,7 @@
  
  1. **Inline WAL sync**: Each time PostgreSQL archives a WAL file, the `archive_wal.sh` script attempts to rsync it to the remote host. If the remote is unreachable, the failure is logged but the local archive succeeds normally.
  
- 2. **Inline base backup sync**: After `pgbackup backup` creates a base backup, it rsyncs the backup directory to the remote host. Again, failure is non-blocking.
+ 2. **Sync after each base backup**: After `pgbackup backup` creates a base backup, it rsyncs the backup directory to the remote host, then rsyncs all of `base/` and `wal_archive/` to catch up anything the inline WAL sync missed. Failure is non-blocking: the backup is still complete locally.
  
  3. **Manual/scheduled catch-up**: `pgbackup sync` rsyncs the entire `base/` and `wal_archive/` directories to the remote, catching up any files that failed inline sync.
  
@@ -479,13 +532,20 @@
     ```bash
     pgbackup init
     ```
+    `init` writes the remote host, user, folder and port into the script, because
+    PostgreSQL runs `archive_command` with the environment it was started with, which
+    usually lacks the `PG_BACKUP_REMOTE_*` settings. Run `init` again after changing any of
+    them. The script uses SSH with `BatchMode` and a connect timeout, so an unreachable
+    host costs each archive call at most a few seconds.
  
  4. **Test with a manual sync:**
     ```bash
     pgbackup sync
     ```
  
- 5. **Schedule periodic sync** (catches up any failed inline syncs):
+ 5. **Optional: schedule extra syncs.** The nightly `pgbackup backup` already catches up
+    failed inline syncs. Schedule `pgbackup sync` more often only if the remote copy must
+    never lag by up to a day:
  
     **macOS (launchd):** Add a plist, or **cron:**
     ```cron
