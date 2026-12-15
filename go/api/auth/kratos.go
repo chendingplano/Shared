@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/chendingplano/shared/go/api/securitylog"
 	"html"
 	"io"
 	"net"
@@ -244,7 +245,36 @@ func HandleEmailLoginKratos(c echo.Context) error {
 	}
 
 	statusCode, response := HandleEmailLoginKratosBase(rc, body, clientIP, c)
+	recordLoginSecurityEvent(c, emailLoginLogParams(body, statusCode, response))
 	return c.JSON(statusCode, response)
+}
+
+// emailLoginLogParams describes an email/password login for the security log.
+// Only the email is read from the body; the password is never logged.
+func emailLoginLogParams(body []byte, statusCode int, response map[string]interface{}) LoginLogParams {
+	var req struct {
+		Email string `json:"email"`
+	}
+	_ = json.Unmarshal(body, &req)
+	status := "failed"
+	if statusCode == http.StatusOK {
+		status = "succeeded"
+		if s, _ := response["status"].(string); s == "2fa_required" {
+			status = s
+		}
+	}
+	reason := ""
+	if status == "failed" {
+		reason, _ = response["message"].(string)
+	}
+	return LoginLogParams{
+		LoginMethod:    "kratos_email_password",
+		Status:         status,
+		FailureReason:  reason,
+		HTTPStatus:     statusCode,
+		Identifier:     req.Email,
+		IdentifierType: "email",
+	}
 }
 
 // HandleEmailLoginKratosBase processes email login requests via Kratos.
@@ -729,6 +759,10 @@ func HandleLogoutKratos(c echo.Context) error {
 	if valErr == nil && session != nil && session.Identity != nil {
 		identityID = session.Identity.Id
 	}
+	securitylog.RecordEcho(c, logger, securitylog.EventLogout, securitylog.OutcomeSucceeded,
+		"Security event: logout (MID-20261215-63)",
+		"loc", "MID-20261215-63",
+		"user_id", identityID)
 
 	ctx := context.Background()
 	cookies := c.Request().Header.Get("Cookie")
@@ -2029,6 +2063,21 @@ func HandleTOTPVerifyKratos(c echo.Context) error {
 	rc := EchoFactory.NewFromEcho(c, "SHD_0211103055")
 	defer rc.Close()
 	logger := rc.GetLogger()
+
+	// Record the second-factor attempt as a security event once the response
+	// status is known.
+	defer func() {
+		st := c.Response().Status
+		status := "succeeded"
+		if st >= http.StatusBadRequest {
+			status = "failed"
+		}
+		recordLoginSecurityEvent(c, LoginLogParams{
+			LoginMethod: "kratos_totp",
+			Status:      status,
+			HTTPStatus:  st,
+		})
+	}()
 
 	logger.Info("HandleTOTPVerifyKratos called")
 

@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"github.com/chendingplano/shared/go/api/loggerutil"
+	"github.com/chendingplano/shared/go/api/securitylog"
 	"github.com/chendingplano/shared/go/api/sysdatastores"
 	"github.com/labstack/echo/v4"
 )
@@ -21,8 +23,12 @@ type LoginLogParams struct {
 }
 
 // LogLoginAttempt extracts connection metadata from the Echo context and
-// records the login attempt in kb.login_logs.
+// records the login attempt in kb.login_logs. It also records it as a
+// security event (auth.login_succeeded or auth.login_failed), which reaches
+// ClickHouse default.security_logs.
 func LogLoginAttempt(c echo.Context, params LoginLogParams) {
+	recordLoginSecurityEvent(c, params)
+
 	rec := sysdatastores.LoginLogDef{
 		LoginMethod:    params.LoginMethod,
 		FlowType:       params.FlowType,
@@ -58,4 +64,28 @@ func LogLoginAttempt(c echo.Context, params LoginLogParams) {
 	}
 
 	sysdatastores.AddLoginLog(rec)
+}
+
+// recordLoginSecurityEvent logs a login attempt as a security event.
+// Any status other than "failed" (for example "succeeded" or "2fa_required")
+// means the step that was attempted succeeded.
+func recordLoginSecurityEvent(c echo.Context, params LoginLogParams) {
+	logger := loggerutil.CreateDefaultLogger("20261215-470")
+	event, outcome := securitylog.EventLoginSucceeded, securitylog.OutcomeSucceeded
+	message := "Security event: login step succeeded (MID-20261215-75)"
+	loc := "MID-20261215-75"
+	if params.Status == "failed" {
+		event, outcome = securitylog.EventLoginFailed, securitylog.OutcomeFailed
+		message = "Security event: login step failed (MID-20261215-79)"
+		loc = "MID-20261215-79"
+	}
+	securitylog.RecordEcho(c, logger, event, outcome, message,
+		"loc", loc,
+		"login_method", params.LoginMethod,
+		"login_status", params.Status,
+		"failure_reason", params.FailureReason,
+		"http_status", params.HTTPStatus,
+		"identifier", params.Identifier,
+		"identifier_type", params.IdentifierType,
+		"user_id", params.UserID)
 }
