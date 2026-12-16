@@ -1,6 +1,6 @@
 ## Context
 
-The request remains a proposal for an emoji library, now with mandatory BM25, bilingual metadata and a WPI value editor. Icon selection is implemented and is not part of this change. Read with `KnowledgeStore/doc-repo/devdocs/202610/2026102701-devdoc-wpi-editor.md` §1.3.9 and `KnowledgeStore/doc-repo/hand-offs/202611/2026110202-hand-offs-icon-library-open-issues.md`.
+The request remains a proposal for an emoji library, now with mandatory BM25, bilingual metadata and a WPI value editor. Icon selection is implemented and is not part of this change. Read with `20261027-01-devdoc` §1.3.9 and `KnowledgeStore/doc-repo/hand-offs/202611/2026110202-hand-offs-icon-library-open-issues.md`.
 
 Current code provides useful precedents:
 

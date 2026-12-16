@@ -253,7 +253,7 @@ have been removed. Deploy new activity-log writers together with the migration;
 old binaries query the removed `crt_value` column.
 
 See `KnowledgeStore/doc-repo/modules/module-shared-id-manager.md` for the API
-and `KnowledgeStore/doc-repo/devdocs/202611/2026110801-devdoc-shared-id-manager.md`
+and `20261108-01-devdoc`
 for migration and deployment details.
 
 ### Database Support
