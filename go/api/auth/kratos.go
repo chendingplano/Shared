@@ -767,40 +767,78 @@ func HandleLogoutKratos(c echo.Context) error {
 	ctx := context.Background()
 	cookies := c.Request().Header.Get("Cookie")
 
-	// --- Attempt 1: browser logout flow (preferred) ---
-	logoutFlow, resp, err := kratosClient.client.FrontendAPI.CreateBrowserLogoutFlow(ctx).
-		Cookie(cookies).
-		Execute()
-
-	var sessionError *echo.HTTPError
-	alreadyLoggedOut := errors.As(valErr, &sessionError) && sessionError.Code == http.StatusUnauthorized &&
-		resp != nil && resp.StatusCode == http.StatusUnauthorized
-	if err != nil {
-		if alreadyLoggedOut {
-			logger.Info("Logout requested with no active session (Shared#33)")
-		} else {
-			logger.Warn("Failed to create logout flow", "error", err)
-			if resp != nil {
-				logger.Warn("Kratos response", "status", resp.StatusCode)
-			}
+	// Password and phone logins use Kratos's API flow: the browser holds only
+	// our "session_token" cookie, never "ory_kratos_session". Kratos's browser
+	// logout flow needs the latter and answers 401 without it, so such a
+	// session is ended with its token instead (Shared bug 20261216-01-bug).
+	_, browserCookieErr := c.Cookie("ory_kratos_session")
+	hasBrowserCookie := browserCookieErr == nil
+	sessionToken := c.Request().Header.Get("X-Session-Token")
+	if sessionToken == "" {
+		if cookie, err := c.Cookie("session_token"); err == nil {
+			sessionToken = cookie.Value
 		}
-		// Fall through to Admin API fallback
-	} else {
-		// Submit the logout flow to actually log out using the logout token
-		_, err = kratosClient.client.FrontendAPI.UpdateLogoutFlow(ctx).
-			Token(logoutFlow.LogoutToken).
-			Execute()
-		if err != nil {
-			logger.Warn("Failed to perform logout flow", "error", err)
-			// Fall through to Admin API fallback
-		} else {
-			logger.Info("Logout success via browser flow")
+	}
+
+	alreadyLoggedOut := false
+	if !hasBrowserCookie && sessionToken != "" {
+		// --- Attempt 1a: end the token session (API-flow logins) ---
+		err := kratosClient.LogoutNativeSession(ctx, sessionToken)
+		switch {
+		case err == nil:
+			logger.Info("Logout success via session token (MID-20261216-89)", "user_id", identityID, "loc", "MID-20261216-89")
 			return c.JSON(http.StatusOK, map[string]interface{}{
 				"status":       "ok",
-				"message":      "Logged out successfully",
+				"message":      "Logged out successfully (MID-20261216-92)",
 				"redirect_url": "/login",
 				"LOC":          "SHD_0207143301",
 			})
+		case errors.Is(err, ErrNativeSession) && identityID == "":
+			// Kratos no longer knows the token: the session had already ended.
+			alreadyLoggedOut = true
+			logger.Info("Logout requested with no active session (Shared#33) (MID-20261216-99)", "loc", "MID-20261216-99")
+		default:
+			logger.Warn("Failed to end the session with its token, revoking via Admin API (MID-20261216-01)",
+				"error", err, "user_id", identityID, "loc", "MID-20261216-01")
+		}
+	} else {
+		// --- Attempt 1b: browser logout flow (browser-flow logins, e.g. OAuth) ---
+		logoutFlow, resp, err := kratosClient.client.FrontendAPI.CreateBrowserLogoutFlow(ctx).
+			Cookie(cookies).
+			Execute()
+
+		var sessionError *echo.HTTPError
+		alreadyLoggedOut = errors.As(valErr, &sessionError) && sessionError.Code == http.StatusUnauthorized &&
+			resp != nil && resp.StatusCode == http.StatusUnauthorized
+		if err != nil {
+			if alreadyLoggedOut {
+				logger.Info("Logout requested with no active session (Shared#33)")
+			} else {
+				status := 0
+				if resp != nil {
+					status = resp.StatusCode
+				}
+				logger.Warn("Failed to create logout flow (MID-20261216-21)",
+					"error", err, "status", status, "loc", "MID-20261216-21")
+			}
+			// Fall through to Admin API fallback
+		} else {
+			// Submit the logout flow to actually log out using the logout token
+			_, err = kratosClient.client.FrontendAPI.UpdateLogoutFlow(ctx).
+				Token(logoutFlow.LogoutToken).
+				Execute()
+			if err != nil {
+				logger.Warn("Failed to perform logout flow", "error", err)
+				// Fall through to Admin API fallback
+			} else {
+				logger.Info("Logout success via browser flow")
+				return c.JSON(http.StatusOK, map[string]interface{}{
+					"status":       "ok",
+					"message":      "Logged out successfully",
+					"redirect_url": "/login",
+					"LOC":          "SHD_0207143301",
+				})
+			}
 		}
 	}
 
