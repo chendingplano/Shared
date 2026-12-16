@@ -3889,6 +3889,133 @@ func KratosCreateIdentityWithPassword(
 	return userInfo, nil
 }
 
+// KratosCreateIdentityWithUsernameAndPassword creates an active Kratos identity
+// whose password credential can be used with a username identifier, and also
+// with an email identifier when email is non-empty. It calls the Admin API
+// directly, so no verification email is sent; a non-empty email is stored as
+// already verified.
+//
+// email, firstName and lastName may be empty: the matching traits and the
+// verifiable_addresses entry are then left out. This helper is additive;
+// KratosCreateIdentityWithPassword (email only) is unchanged.
+func KratosCreateIdentityWithUsernameAndPassword(
+	logger ApiTypes.JimoLogger,
+	username, email, firstName, lastName, plaintextPassword string,
+) (*ApiTypes.UserInfo, error) {
+	adminURL := getKratosAdminURL()
+	ctx := context.Background()
+	httpClient := &http.Client{Timeout: 10 * time.Second}
+
+	traits := map[string]interface{}{
+		"username": username,
+	}
+	if email != "" {
+		traits["email"] = email
+	}
+	// The identity schema gives name.first and name.last minLength 1, so an
+	// empty part is left out rather than sent as "".
+	name := map[string]interface{}{}
+	if firstName != "" {
+		name["first"] = firstName
+	}
+	if lastName != "" {
+		name["last"] = lastName
+	}
+	if len(name) > 0 {
+		traits["name"] = name
+	}
+
+	createBody := map[string]interface{}{
+		"schema_id": "default",
+		"traits":    traits,
+		"state":     "active",
+		"credentials": map[string]interface{}{
+			"password": map[string]interface{}{
+				"config": map[string]interface{}{
+					"password": plaintextPassword,
+				},
+			},
+		},
+	}
+	if email != "" {
+		createBody["verifiable_addresses"] = []map[string]interface{}{
+			{
+				"value":    email,
+				"via":      "email",
+				"verified": true,
+				"status":   "completed",
+			},
+		}
+	}
+
+	bodyJSON, err := json.Marshal(createBody)
+	if err != nil {
+		logger.Error("Failed to marshal identity creation body",
+			"error", err, "username", username, "loc", "MID-20261215-17")
+		return nil, fmt.Errorf("failed to marshal identity creation body (MID-20261215-17): %w", err)
+	}
+
+	reqURL := fmt.Sprintf("%s/admin/identities", adminURL)
+	req, err := http.NewRequestWithContext(ctx, "POST", reqURL, bytes.NewReader(bodyJSON))
+	if err != nil {
+		logger.Error("Failed to build identity creation request",
+			"error", err, "username", username, "loc", "MID-20261215-25")
+		return nil, fmt.Errorf("failed to build identity creation request (MID-20261215-25): %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		logger.Error("Failed to reach Kratos to create identity",
+			"error", err, "username", username, "loc", "MID-20261215-34")
+		return nil, fmt.Errorf("failed to reach Kratos to create identity (MID-20261215-34): %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(resp.Body)
+
+	if resp.StatusCode == http.StatusConflict {
+		logger.Error("Kratos identity already exists for this username or email",
+			"status", resp.StatusCode, "body", string(respBody),
+			"username", username, "email", email, "loc", "MID-20261215-44")
+		return nil, fmt.Errorf("an account with this username or email already exists (MID-20261215-44)")
+	}
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		logger.Error("Kratos Admin API error creating identity",
+			"status", resp.StatusCode, "body", string(respBody),
+			"username", username, "loc", "MID-20261215-50")
+		return nil, fmt.Errorf("kratos error creating identity: status %d, body: %s (MID-20261215-50)",
+			resp.StatusCode, string(respBody))
+	}
+
+	var identity map[string]interface{}
+	if err := json.Unmarshal(respBody, &identity); err != nil {
+		logger.Error("Failed to parse created identity response",
+			"error", err, "username", username, "loc", "MID-20261215-58")
+		return nil, fmt.Errorf("failed to parse created identity response (MID-20261215-58): %w", err)
+	}
+
+	userInfo := KratosIdentityToUserInfo(identity)
+	logger.Info("Created Kratos identity with username via Admin API (MID-20261215-62)",
+		"identity_id", userInfo.UserId, "username", username, "email", email, "loc", "MID-20261215-62")
+
+	sysdatastores.AddActivityLog(ApiTypes.ActivityLogDef{
+		ActivityName: ApiTypes.ActivityName_Auth,
+		ActivityType: ApiTypes.ActivityType_SignupSuccess,
+		AppName:      ApiTypes.AppName_Auth,
+		ModuleName:   ApiTypes.ModuleName_EmailAuth,
+		ActivityMsg: func() *string {
+			s := fmt.Sprintf("Kratos identity created via Admin API, username:%s, email:%s, id:%s (MID-20261215-71)",
+				username, email, userInfo.UserId)
+			return &s
+		}(),
+		CallerLoc: "MID-20261215-71",
+	})
+
+	return userInfo, nil
+}
+
 // KratosUpdateIdentityWrapper is a wrapper for KratosUpdateIdentity that matches the function pointer signature
 // used in EchoFactory to avoid import cycles.
 func KratosUpdateIdentityWrapper(
